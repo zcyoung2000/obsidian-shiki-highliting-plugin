@@ -38,26 +38,32 @@ export class CodeBlock extends MarkdownRenderChild {
 		}
 	}
 
-	private async render(_metaString: string): Promise<void> {
-		// Use simplified Shiki rendering directly
-		const html = await this.plugin.highlighter.highlightToHtml(this.source, this.language);
-		this.containerEl.innerHTML = html;
+	private async render(): Promise<void> {
+		// Don't interfere with Obsidian's rendering at all
+		// Just add some CSS classes for potential styling
+		const preElement = this.containerEl.querySelector('pre');
+		const codeElement = this.containerEl.querySelector('code');
+
+		if (preElement) {
+			preElement.addClass('shiki-code-block');
+		}
+
+		if (codeElement) {
+			codeElement.addClass('shiki-code');
+			codeElement.addClass(`language-${this.language}`);
+		}
 	}
 
 	public async rerenderOnNoteChange(): Promise<void> {
-		// compare the new meta string to the cached one
-		// only rerender if they are different, to avoid unnecessary work
-		// since the meta string is likely to be the same most of the time
-		// and if the code block content changes obsidian will rerender for us
 		const newMetaString = this.getMetaString();
 		if (newMetaString !== this.cachedMetaString) {
 			this.cachedMetaString = newMetaString;
-			await this.render(newMetaString);
+			await this.render();
 		}
 	}
 
 	public async forceRerender(): Promise<void> {
-		await this.render(this.cachedMetaString);
+		await this.render();
 	}
 
 	public onload(): void {
@@ -66,15 +72,12 @@ export class CodeBlock extends MarkdownRenderChild {
 		this.plugin.addActiveCodeBlock(this);
 
 		this.cachedMetaString = this.getMetaString();
-		void this.render(this.cachedMetaString);
+		void this.render();
 	}
 
 	public onunload(): void {
 		super.onunload();
 
 		this.plugin.removeActiveCodeBlock(this);
-
-		this.containerEl.empty();
-		this.containerEl.innerText = 'unloaded shiki code block';
 	}
 }

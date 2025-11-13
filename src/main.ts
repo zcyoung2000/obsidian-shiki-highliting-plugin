@@ -100,15 +100,19 @@ export default class ShikiPlugin extends Plugin {
 			try {
 				this.registerMarkdownCodeBlockProcessor(
 					language,
-					async (source, el, ctx) => {
+					async (source, el, _ctx) => {
 						// we need to avoid making the hidden frontmatter code block visible
 						if (el.parentElement?.classList.contains('mod-frontmatter')) {
 							return;
 						}
 
-						const codeBlock = new CodeBlock(this, el, source, language, ctx);
-
-						ctx.addChild(codeBlock);
+						// Let Obsidian render first, then we'll enhance it
+						setTimeout(() => {
+							const codeElement = el.querySelector('code');
+							if (codeElement && !codeElement.hasClass('shiki-enhanced')) {
+								this.enhanceCodeBlock(codeElement, source, language);
+							}
+						}, 100);
 					},
 					1000,
 				);
@@ -116,6 +120,12 @@ export default class ShikiPlugin extends Plugin {
 				console.warn(`Failed to register code block processor for ${language}.`, e);
 			}
 		}
+	}
+
+	private enhanceCodeBlock(codeElement: HTMLElement, _source: string, language: string): void {
+		// Simply add a class to mark it as enhanced
+		codeElement.addClass('shiki-enhanced');
+		codeElement.addClass(`shiki-${language.toLowerCase()}`);
 	}
 
 	registerInlineCodeProcessor(): void {
