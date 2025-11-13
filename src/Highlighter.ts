@@ -1,4 +1,3 @@
-import { ExpressiveCodeEngine, ExpressiveCodeTheme } from '@expressive-code/core';
 import type ShikiPlugin from 'src/main';
 import {
 	bundledLanguages,
@@ -9,16 +8,8 @@ import {
 	type BundledLanguage,
 	type ThemedToken,
 } from 'shiki';
-import { ThemeMapper } from 'src/themes/ThemeMapper';
-import { pluginShiki } from '@expressive-code/plugin-shiki';
-import { pluginCollapsibleSections } from '@expressive-code/plugin-collapsible-sections';
-import { pluginTextMarkers } from '@expressive-code/plugin-text-markers';
-import { pluginLineNumbers } from '@expressive-code/plugin-line-numbers';
-import { pluginFrames } from '@expressive-code/plugin-frames';
-import { getECTheme } from 'src/themes/ECTheme';
+import { ObsidianTheme } from 'src/themes/ObsidianTheme';
 import { normalizePath, Notice } from 'obsidian';
-import { DEFAULT_SETTINGS } from 'src/settings/Settings';
-import { toHtml } from '@expressive-code/core/hast';
 
 interface CustomTheme {
 	name: string;
@@ -36,10 +27,8 @@ const LANGUAGE_SPECIAL = new Set(['plaintext', 'txt', 'text', 'plain', 'ansi']);
 
 export class CodeHighlighter {
 	plugin: ShikiPlugin;
-	themeMapper: ThemeMapper;
+	obsidianTheme: ObsidianTheme;
 
-	ec!: ExpressiveCodeEngine;
-	ecElements!: HTMLElement[];
 	supportedLanguages!: string[];
 	shiki!: Highlighter;
 	customThemes!: CustomTheme[];
@@ -47,21 +36,19 @@ export class CodeHighlighter {
 
 	constructor(plugin: ShikiPlugin) {
 		this.plugin = plugin;
-		this.themeMapper = new ThemeMapper(this.plugin);
+		this.obsidianTheme = new ObsidianTheme(this.plugin);
 	}
 
 	async load(): Promise<void> {
 		await this.loadCustomThemes();
 		await this.loadCustomLanguages();
-
-		await this.loadEC();
 		await this.loadShiki();
 
 		this.supportedLanguages = [...Object.keys(bundledLanguages), ...LANGUAGE_SPECIAL, ...this.customLanguages.map(i => i.name)];
 	}
 
 	async unload(): Promise<void> {
-		this.unloadEC();
+		// Shiki cleanup is handled automatically
 	}
 
 	async loadCustomLanguages(): Promise<void> {
@@ -95,7 +82,6 @@ export class CodeHighlighter {
 	}
 
 	async loadCustomThemes(): Promise<void> {
-		const activeTheme = this.themeMapper.getThemeIdentifier();
 		this.customThemes = [];
 
 		// custom themes are disabled unless users specify a folder for them in plugin settings
@@ -130,68 +116,13 @@ export class CodeHighlighter {
 			}
 		}
 
-		// if the user's set theme cannot be loaded (e.g. it was deleted), fall back to default theme
-		if (this.themeMapper.usingCustomTheme() && !this.customThemes.find(theme => theme.name === activeTheme)) {
-			// ony reset the theme that's currently broken
-			if (activeTheme == this.plugin.loadedSettings.darkTheme) {
-				this.plugin.settings.darkTheme = DEFAULT_SETTINGS.darkTheme;
-				this.plugin.loadedSettings.darkTheme = DEFAULT_SETTINGS.darkTheme;
-			} else if (activeTheme == this.plugin.loadedSettings.lightTheme) {
-				this.plugin.settings.lightTheme = DEFAULT_SETTINGS.lightTheme;
-				this.plugin.loadedSettings.lightTheme = DEFAULT_SETTINGS.lightTheme;
-			}
-
-			await this.plugin.saveSettings();
-		}
-
 		this.customThemes.sort((a, b) => a.displayName.localeCompare(b.displayName));
 	}
 
-	async loadEC(): Promise<void> {
-		const useThemeColors = this.plugin.loadedSettings.preferThemeColors && !this.themeMapper.usingObsidianTheme();
-
-		this.ec = new ExpressiveCodeEngine({
-			themes: [new ExpressiveCodeTheme(await this.themeMapper.getThemeForEC())],
-			plugins: [
-				pluginShiki({
-					langs: this.customLanguages,
-				}),
-				pluginCollapsibleSections(),
-				pluginTextMarkers(),
-				pluginLineNumbers(),
-				pluginFrames(),
-			],
-			styleOverrides: getECTheme(useThemeColors),
-			minSyntaxHighlightingColorContrast: 0,
-			themeCssRoot: 'div.expressive-code',
-			defaultProps: {
-				showLineNumbers: this.plugin.loadedSettings.ecDefaultShowLineNumbers,
-				wrap: this.plugin.loadedSettings.ecDefaultWrap,
-				frame: this.plugin.loadedSettings.ecDefaultFrame,
-			},
-		});
-
-		this.ecElements = [];
-
-		const styles = (await this.ec.getBaseStyles()) + (await this.ec.getThemeStyles());
-		this.ecElements.push(document.head.createEl('style', { text: styles }));
-
-		const jsModules = await this.ec.getJsModules();
-		for (const jsModule of jsModules) {
-			this.ecElements.push(document.head.createEl('script', { attr: { type: 'module' }, text: jsModule }));
-		}
-	}
-
-	unloadEC(): void {
-		for (const el of this.ecElements) {
-			el.remove();
-		}
-		this.ecElements = [];
-	}
-
 	async loadShiki(): Promise<void> {
+		const theme = await this.obsidianTheme.getTheme();
 		this.shiki = await createHighlighter({
-			themes: [await this.themeMapper.getTheme()],
+			themes: [theme],
 			langs: this.customLanguages,
 		});
 	}
@@ -204,16 +135,23 @@ export class CodeHighlighter {
 	}
 
 	/**
-	 * Highlights code with EC and renders it to the passed container element.
+	 * Highlights code using Shiki and returns HTML string.
 	 */
-	async renderWithEc(code: string, language: string, meta: string, container: HTMLElement): Promise<void> {
-		const result = await this.ec.render({
-			code,
-			language,
-			meta,
-		});
+	async highlightToHtml(code: string, language: string): Promise<string> {
+		if (!this.obsidianSafeLanguageNames().includes(language)) {
+			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
+		}
 
-		container.innerHTML = toHtml(this.themeMapper.fixAST(result.renderedGroupAst));
+		// load bundled language when needed
+		if (!this.shiki.getLoadedLanguages().includes(language)) {
+			await this.shiki.loadLanguage(language as BundledLanguage);
+		}
+
+		const theme = await this.obsidianTheme.getThemeIdentifier();
+		return this.shiki.codeToHtml(code, {
+			lang: language as BundledLanguage,
+			theme,
+		});
 	}
 
 	async getHighlightTokens(code: string, lang: string): Promise<TokensResult | undefined> {
@@ -224,9 +162,10 @@ export class CodeHighlighter {
 		if (!this.shiki.getLoadedLanguages().includes(lang)) {
 			await this.shiki.loadLanguage(lang as BundledLanguage);
 		}
+		const theme = await this.obsidianTheme.getThemeIdentifier();
 		return this.shiki.codeToTokens(code, {
 			lang: lang as BundledLanguage,
-			theme: this.themeMapper.getThemeIdentifier(),
+			theme,
 		});
 	}
 
@@ -256,5 +195,14 @@ export class CodeHighlighter {
 				(fontStyle & 4) !== 0 ? 'shiki-ul' : undefined,
 			].filter(Boolean) as string[],
 		};
+	}
+
+	/**
+	 * Escape HTML to prevent XSS attacks.
+	 */
+	private escapeHtml(text: string): string {
+		const div = document.createElement('div');
+		div.textContent = text;
+		return div.innerHTML;
 	}
 }

@@ -1,9 +1,9 @@
 {
 	"id": "shiki-highlighter",
 	"name": "Shiki Highlighter",
-	"version": "0.7.0",
+	"version": "0.8.0-simple",
 	"minAppVersion": "1.5.0",
-	"description": "Highlight code blocks with Shiki.",
+	"description": "Simple syntax highlighting for code blocks with Shiki - no decorations, just pure highlighting.",
 	"author": "Moritz Jung",
 	"authorUrl": "https://www.moritzjung.dev",
 	"fundingUrl": "https://github.com/sponsors/mProjectsCode",

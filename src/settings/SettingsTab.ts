@@ -2,15 +2,12 @@ import { PluginSettingTab, Setting, Platform, Notice, normalizePath } from 'obsi
 import type ShikiPlugin from 'src/main';
 import { StringSelectModal } from 'src/settings/StringSelectModal';
 import { bundledThemesInfo } from 'shiki';
-import { OBSIDIAN_THEME_IDENTIFIER } from 'src/themes/ThemeMapper';
-import { FrameType } from 'src/settings/Settings';
 
 export class ShikiSettingsTab extends PluginSettingTab {
 	plugin: ShikiPlugin;
 
 	constructor(plugin: ShikiPlugin) {
 		super(plugin.app, plugin);
-
 		this.plugin = plugin;
 	}
 
@@ -20,7 +17,7 @@ export class ShikiSettingsTab extends PluginSettingTab {
 		const customThemes = Object.fromEntries(this.plugin.highlighter.customThemes.map(theme => [theme.name, `${theme.displayName} (${theme.type})`]));
 		const builtInThemes = Object.fromEntries(bundledThemesInfo.map(theme => [theme.id, `${theme.displayName} (${theme.type})`]));
 		const themes = {
-			[OBSIDIAN_THEME_IDENTIFIER]: 'Obsidian built-in (both)',
+			'obsidian-theme': 'Obsidian built-in (both)',
 			...customThemes,
 			...builtInThemes,
 		};
@@ -35,54 +32,6 @@ export class ShikiSettingsTab extends PluginSettingTab {
 					button.setDisabled(false);
 				});
 		});
-
-		new Setting(this.containerEl)
-			.setName('Inline Syntax Highlighting')
-			.setDesc('Enables syntax highlighting for inline code blocks via `{lang} code`.')
-			.addToggle(toggle => {
-				toggle.setValue(this.plugin.settings.inlineHighlighting).onChange(async value => {
-					this.plugin.settings.inlineHighlighting = value;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(this.containerEl).setName('EC defaults').setHeading();
-
-		new Setting(this.containerEl)
-			.setName('Show line numbers')
-			.setDesc('Controls whether line numbers are shown by default.')
-			.addToggle(toggle => {
-				toggle.setValue(this.plugin.settings.ecDefaultShowLineNumbers).onChange(async value => {
-					this.plugin.settings.ecDefaultShowLineNumbers = value;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(this.containerEl)
-			.setName('Wrap')
-			.setDesc('Controls whether code block lines wrap by default.')
-			.addToggle(toggle => {
-				toggle.setValue(this.plugin.settings.ecDefaultWrap).onChange(async value => {
-					this.plugin.settings.ecDefaultWrap = value;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		new Setting(this.containerEl)
-			.setName('Frame')
-			.setDesc('Controls the default frame type for code blocks.')
-			.addDropdown(dropdown => {
-				dropdown.addOptions({
-					[FrameType.Code]: 'Code',
-					[FrameType.Terminal]: 'Terminal',
-					[FrameType.None]: 'None',
-					[FrameType.Auto]: 'Auto',
-				});
-				dropdown.setValue(this.plugin.settings.ecDefaultFrame).onChange(async value => {
-					this.plugin.settings.ecDefaultFrame = value as FrameType;
-					await this.plugin.saveSettings();
-				});
-			});
 
 		new Setting(this.containerEl).setName('Theme').setHeading();
 

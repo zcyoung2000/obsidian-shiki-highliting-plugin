@@ -38,8 +38,10 @@ export class CodeBlock extends MarkdownRenderChild {
 		}
 	}
 
-	private async render(metaString: string): Promise<void> {
-		await this.plugin.highlighter.renderWithEc(this.source, this.language, metaString, this.containerEl);
+	private async render(_metaString: string): Promise<void> {
+		// Use simplified Shiki rendering directly
+		const html = await this.plugin.highlighter.highlightToHtml(this.source, this.language);
+		this.containerEl.innerHTML = html;
 	}
 
 	public async rerenderOnNoteChange(): Promise<void> {
