@@ -18,11 +18,6 @@ bun run build
 TARGET_DIR="$OBSIDIAN_CONFIG_DIR/plugins/$PLUGIN_NAME"
 mkdir -p "$TARGET_DIR"
 
-# 备份现有版本（如果存在）
-if [ -d "$TARGET_DIR" ]; then
-    echo "💾 备份现有版本..."
-    cp -r "$TARGET_DIR" "${TARGET_DIR}.backup.$(date +%H%M%S)"
-fi
 
 # 复制文件
 echo "📋 复制插件文件..."

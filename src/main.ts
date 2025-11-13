@@ -94,38 +94,132 @@ export default class ShikiPlugin extends Plugin {
 	}
 
 	registerCodeBlockProcessors(): void {
-		const languages = this.highlighter.obsidianSafeLanguageNames();
+		// Use a single universal processor that handles all case variations
+		this.registerMarkdownPostProcessor(async (el, ctx) => {
+			// Find all pre code blocks that haven't been processed yet
+			const codeBlocks = el.querySelectorAll('pre:not(.shiki-processed) code');
 
-		for (const language of languages) {
-			try {
-				this.registerMarkdownCodeBlockProcessor(
-					language,
-					async (source, el, _ctx) => {
-						// we need to avoid making the hidden frontmatter code block visible
-						if (el.parentElement?.classList.contains('mod-frontmatter')) {
-							return;
-						}
+			for (let i = 0; i < codeBlocks.length; i++) {
+				const codeElement = codeBlocks[i] as HTMLElement;
+				const preElement = codeElement.parentElement as HTMLElement;
 
-						// Let Obsidian render first, then we'll enhance it
-						setTimeout(() => {
-							const codeElement = el.querySelector('code');
-							if (codeElement && !codeElement.hasClass('shiki-enhanced')) {
-								this.enhanceCodeBlock(codeElement, source, language);
-							}
-						}, 100);
-					},
-					1000,
-				);
-			} catch (e) {
-				console.warn(`Failed to register code block processor for ${language}.`, e);
+				if (!preElement || preElement.hasClass('shiki-processed')) {
+					continue;
+				}
+
+				// Get the language from the section info
+				const sectionInfo = ctx.getSectionInfo(preElement);
+				if (!sectionInfo) {
+					continue;
+				}
+
+				const lines = sectionInfo.text.split('\n');
+				const startLine = lines[sectionInfo.lineStart];
+
+				// Extract language from code block marker (``` or ~~~)
+				const langMatch = startLine.match(/^```\s*(\w+)/i);
+				if (!langMatch) {
+					continue;
+				}
+
+				const detectedLang = langMatch[1];
+				const normalizedLang = this.normalizeLanguageName(detectedLang);
+
+				// Check if this is a supported language
+				if (this.highlighter.obsidianSafeLanguageNames().includes(normalizedLang)) {
+					// Get the source code content
+					const sourceLines = lines.slice(sectionInfo.lineStart + 1, sectionInfo.lineEnd);
+					const source = sourceLines.join('\n');
+
+					// Apply syntax highlighting by adding CSS classes only
+					await this.applySyntaxHighlighting(codeElement, source, normalizedLang);
+				}
+
+				// Mark as processed to avoid re-processing
+				preElement.addClass('shiki-processed');
 			}
-		}
+		});
 	}
 
-	private enhanceCodeBlock(codeElement: HTMLElement, _source: string, language: string): void {
-		// Simply add a class to mark it as enhanced
-		codeElement.addClass('shiki-enhanced');
-		codeElement.addClass(`shiki-${language.toLowerCase()}`);
+	/**
+	 * Normalize language name to a consistent format
+	 */
+	private normalizeLanguageName(language: string): string {
+		const lowerLang = language.toLowerCase();
+
+		// Handle common variations
+		if (lowerLang === 'yaml' || lowerLang === 'yml') {
+			return 'yaml';
+		}
+		if (lowerLang === 'javascript' || lowerLang === 'js') {
+			return 'javascript';
+		}
+		if (lowerLang === 'typescript' || lowerLang === 'ts') {
+			return 'typescript';
+		}
+
+		return lowerLang;
+	}
+
+	private async applySyntaxHighlighting(codeElement: HTMLElement, source: string, language: string): Promise<void> {
+		try {
+			// Get syntax highlighting tokens from Shiki
+			const highlight = await this.highlighter.getHighlightTokens(source, language.toLowerCase());
+
+			if (!highlight) {
+				// If no highlighting available, just add a basic class
+				codeElement.addClass('shiki-code');
+				codeElement.addClass(`shiki-${language.toLowerCase()}`);
+				return;
+			}
+
+			// Apply syntax highlighting by wrapping text nodes in spans with appropriate classes
+			const tokens = highlight.tokens.flat(1);
+			const fragment = document.createDocumentFragment();
+
+			let currentIndex = 0;
+			for (const token of tokens) {
+				// Add any text before this token
+				if (token.offset > currentIndex) {
+					const textNode = document.createTextNode(source.substring(currentIndex, token.offset));
+					fragment.appendChild(textNode);
+				}
+
+				// Create a span for this token with appropriate styling
+				const tokenStyle = this.highlighter.getTokenStyle(token);
+				const span = document.createElement('span');
+				span.textContent = token.content;
+
+				// Add CSS classes and styles
+				if (tokenStyle.classes.length > 0) {
+					span.className = tokenStyle.classes.join(' ');
+				}
+				if (tokenStyle.style) {
+					span.setAttribute('style', tokenStyle.style);
+				}
+
+				fragment.appendChild(span);
+				currentIndex = token.offset + token.content.length;
+			}
+
+			// Add any remaining text
+			if (currentIndex < source.length) {
+				const textNode = document.createTextNode(source.substring(currentIndex));
+				fragment.appendChild(textNode);
+			}
+
+			// Clear the original content and replace with highlighted version
+			codeElement.innerHTML = '';
+			codeElement.appendChild(fragment);
+			codeElement.addClass('shiki-code');
+			codeElement.addClass(`shiki-${language.toLowerCase()}`);
+
+		} catch (error) {
+			console.warn(`Failed to apply syntax highlighting for ${language}:`, error);
+			// If highlighting fails, just add basic classes
+			codeElement.addClass('shiki-code');
+			codeElement.addClass(`shiki-${language.toLowerCase()}`);
+		}
 	}
 
 	registerInlineCodeProcessor(): void {

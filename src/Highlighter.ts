@@ -135,6 +135,16 @@ export class CodeHighlighter {
 	}
 
 	/**
+	 * Get base language names without case variations
+	 */
+	getBaseLanguageNames(): string[] {
+		const baseLanguages = this.supportedLanguages.filter(lang => !LANGUAGE_BLACKLIST.has(lang) && !this.plugin.loadedSettings.disabledLanguages.includes(lang));
+
+		// Return only lowercase versions to avoid duplicates
+		return [...new Set(baseLanguages.map(lang => lang.toLowerCase()))];
+	}
+
+	/**
 	 * Highlights code using Shiki and returns HTML string.
 	 */
 	async highlightToHtml(code: string, language: string): Promise<string> {
