@@ -116,8 +116,8 @@ export default class ShikiPlugin extends Plugin {
 				const lines = sectionInfo.text.split('\n');
 				const startLine = lines[sectionInfo.lineStart];
 
-				// Extract language from code block marker (``` or ~~~)
-				const langMatch = startLine.match(/^```\s*(\w+)/i);
+				// Extract language from code block marker (``` or ~~~), allowing for leading spaces
+				const langMatch = startLine.match(/^\s*(?:```|~~~)\s*(\w+)/i);
 				if (!langMatch) {
 					continue;
 				}
@@ -205,251 +205,57 @@ export default class ShikiPlugin extends Plugin {
 	 * Setup scroll-based progressive code block loading
 	 */
 	private setupScrollBasedLoading(): void {
-		console.log('📜 [Shiki] Setting up scroll-based loading');
-
-		// Track last scroll position to detect significant scrolling
-		let lastScrollY = window.scrollY;
+		// 极简滚动处理：只在滚动结束后触发一次
 		let scrollTimeout: ReturnType<typeof setTimeout> | null = null;
 
-		const handleScroll = async () => {
-			const currentScrollY = window.scrollY;
-			const scrollDelta = Math.abs(currentScrollY - lastScrollY);
-
-			// Only trigger if scrolled a significant amount (100px)
-			if (scrollDelta < 100) {
-				return;
-			}
-
-			console.log(`📜 [Shiki] Scroll detected: ${scrollDelta}px delta`);
-
-			// Clear existing timeout
+		const handleScroll = () => {
 			if (scrollTimeout) {
 				clearTimeout(scrollTimeout);
 			}
 
-			// Short delay to allow scroll to settle a bit
-			scrollTimeout = setTimeout(async () => {
-				console.log('🔄 [Shiki] Triggering code block processing after scroll');
-				await this.processVisibleCodeBlocks();
-				lastScrollY = window.scrollY;
-			}, 100); // Reduced from 300ms to 100ms
-
-			// Update last scroll position for next detection
-			lastScrollY = currentScrollY;
-		};
-
-		// Monitor scroll events with passive listener for performance
-		const scrollHandler = () => {
-			requestAnimationFrame(handleScroll);
-		};
-
-		document.addEventListener('scroll', scrollHandler, { passive: true });
-
-		// Also monitor wheel events for more responsive scrolling
-		const wheelHandler = () => {
-			// Immediate trigger on wheel events
-			if (scrollTimeout) {
-				clearTimeout(scrollTimeout);
-			}
-
-			scrollTimeout = setTimeout(async () => {
-				console.log('🔄 [Shiki] Triggering code block processing after wheel');
-				await this.processVisibleCodeBlocks();
-			}, 50); // Very short delay for wheel events
-		};
-
-		document.addEventListener('wheel', wheelHandler, { passive: true });
-
-		// Clean up on unload
-		this.register(() => {
-			document.removeEventListener('scroll', scrollHandler);
-			document.removeEventListener('wheel', wheelHandler);
-			if (scrollTimeout) {
-				clearTimeout(scrollTimeout);
-			}
-		});
-
-		// Also monitor editor scroll events specifically
-		this.registerEvent(
-			this.app.workspace.on('editor-change', async () => {
-				// Trigger processing when editor content changes
-				await sleep(100);
+			scrollTimeout = setTimeout(() => {
 				if (this.updateCm6Plugin) {
-					await this.updateCm6Plugin();
+					this.updateCm6Plugin();
+				}
+			}, 200); // 减少到200ms，更快响应
+		};
+
+		// 简单监听主要滚动容器
+		this.registerDomEvent(document, 'scroll', handleScroll, { passive: true });
+		this.registerDomEvent(document, 'wheel', handleScroll, { passive: true });
+
+		// 编辑器变化时立即处理
+		this.registerEvent(
+			this.app.workspace.on('editor-change', () => {
+				if (this.updateCm6Plugin) {
+					this.updateCm6Plugin();
 				}
 			})
 		);
 
-		// Setup scroll listeners for editor containers after a short delay
-		setTimeout(() => {
-			const activeLeaf = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (activeLeaf) {
-				const containerEl = activeLeaf.containerEl;
-
-				// Look for scroll containers in the editor
-				const scrollContainers = [
-					containerEl.querySelector('.cm-scroller') as HTMLElement,
-					containerEl.querySelector('.markdown-preview-view') as HTMLElement,
-					containerEl.querySelector('.markdown-source-view') as HTMLElement
-				].filter(el => el);
-
-				console.log(`🔍 [Shiki] Found ${scrollContainers.length} scroll containers to monitor`);
-
-				scrollContainers.forEach((scrollEl, index) => {
-					let elementScrollTop = scrollEl.scrollTop;
-
-					const elementScrollHandler = () => {
-						const currentScrollTop = scrollEl.scrollTop;
-						const scrollDelta = Math.abs(currentScrollTop - elementScrollTop);
-
-						// Only trigger if scrolled a significant amount (smaller threshold for editor)
-						if (scrollDelta < 30) {
-							return;
-						}
-
-						console.log(`📜 [Shiki] Editor-${index} scroll detected: ${scrollDelta}px delta`);
-
-						if (scrollTimeout) {
-							clearTimeout(scrollTimeout);
-						}
-
-						scrollTimeout = setTimeout(async () => {
-							console.log(`🔄 [Shiki] Triggering code block processing after Editor-${index} scroll`);
-							await this.processVisibleCodeBlocks();
-							elementScrollTop = scrollEl.scrollTop;
-						}, 80); // Even shorter delay for editor scrolling
-
-						elementScrollTop = currentScrollTop;
-					};
-
-					scrollEl.addEventListener('scroll', elementScrollHandler, { passive: true });
-
-					// Clean up on unload
-					this.register(() => {
-						scrollEl.removeEventListener('scroll', elementScrollHandler);
-					});
-				});
+		// 清理
+		this.register(() => {
+			if (scrollTimeout) {
+				clearTimeout(scrollTimeout);
 			}
-		}, 1000);
-
-		// Initial processing of visible code blocks
-		setTimeout(async () => {
-			await this.processVisibleCodeBlocks();
-		}, 2000);
+		});
 	}
 
 	/**
 	 * Process code blocks that are currently visible in the viewport
 	 */
 	private async processVisibleCodeBlocks(): Promise<void> {
-		console.log('👁️ [Shiki] Processing visible code blocks');
-
 		try {
-			const activeLeaf = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (!activeLeaf) {
-				return;
+			// 极简处理：只让 CodeMirror 处理，不手动干预
+			if (this.updateCm6Plugin) {
+				await this.updateCm6Plugin();
 			}
-
-			// Get the scroll container and viewport info
-			const containerEl = activeLeaf.containerEl;
-			const scrollEl = containerEl.querySelector('.markdown-preview-view, .markdown-source-view .cm-scroller') as HTMLElement;
-
-			if (!scrollEl) {
-				console.log('⚠️ [Shiki] No scroll container found, using window viewport');
-				// Fallback to window viewport
-				const viewportHeight = window.innerHeight;
-				const scrollTop = window.scrollY;
-				const viewportTop = scrollTop - viewportHeight;
-				const viewportBottom = scrollTop + (viewportHeight * 2);
-
-				console.log('📏 [Shiki] Window Viewport:', {
-					top: viewportTop,
-					bottom: viewportBottom,
-					height: viewportHeight,
-					scrollTop
-				});
-
-				await this.processCodeBlocksInViewport(viewportTop, viewportBottom);
-				return;
-			}
-
-			const viewportHeight = scrollEl.clientHeight;
-			const scrollTop = scrollEl.scrollTop;
-
-			// Define viewport with some padding (load code blocks that are within 150% of viewport height)
-			const viewportTop = Math.max(0, scrollTop - (viewportHeight * 0.5));
-			const viewportBottom = scrollTop + (viewportHeight * 1.5);
-
-			console.log('📏 [Shiki] Editor Viewport:', {
-				top: viewportTop,
-				bottom: viewportBottom,
-				height: viewportHeight,
-				scrollTop
-			});
-
-			await this.processCodeBlocksInViewport(viewportTop, viewportBottom, scrollEl);
-
 		} catch (error) {
-			console.warn('❌ [Shiki] Error processing visible code blocks:', error);
+			// 静默处理，避免影响用户体验
 		}
 	}
 
-	/**
-	 * Process code blocks within a specified viewport range
-	 */
-	private async processCodeBlocksInViewport(viewportTop: number, viewportBottom: number, scrollEl?: HTMLElement): Promise<void> {
-		// Find all code blocks in the document
-		const allCodeBlocks = Array.from(document.querySelectorAll('.HyperMD-codeblock, .cm-content.cm-lineWrapping, pre code'));
-		console.log(`🔍 [Shiki] Found ${allCodeBlocks.length} total code blocks`);
-
-		let processedCount = 0;
-		for (const codeBlock of allCodeBlocks) {
-			const element = codeBlock as HTMLElement;
-
-			// Skip if already processed
-			if (element.hasClass('shiki-processed')) {
-				continue;
-			}
-
-			// Check if element is in or near viewport
-			const rect = element.getBoundingClientRect();
-			let elementTop: number;
-
-			if (scrollEl) {
-				// For editor scrolling
-				const scrollRect = scrollEl.getBoundingClientRect();
-				elementTop = rect.top - scrollRect.top + scrollEl.scrollTop;
-			} else {
-				// For window scrolling
-				elementTop = rect.top + window.scrollY;
-			}
-
-			// Check if element is within viewport range
-			if (elementTop >= viewportTop && elementTop <= viewportBottom) {
-				console.log(`✨ [Shiki] Processing code block at position ${Math.round(elementTop)}`);
-
-				// Mark as processing to avoid duplicate processing
-				element.addClass('shiki-processed');
-
-				// Trigger CodeMirror processing for this area
-				if (this.updateCm6Plugin) {
-					await this.updateCm6Plugin();
-				}
-
-				processedCount++;
-
-				// Don't process too many at once to prevent blocking
-				if (processedCount >= 3) {
-					console.log('⏸️ [Shiki] Pausing processing (batch limit reached)');
-					setTimeout(() => this.processVisibleCodeBlocks(), 300);
-					break;
-				}
-			}
-		}
-
-		console.log(`✅ [Shiki] Processed ${processedCount} visible code blocks`);
-	}
-
+	
 	/**
 	 * Normalize language name to a consistent format
 	 */
