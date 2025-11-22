@@ -1,5 +1,4 @@
 import type ShikiPlugin from 'src/main';
-import { SHIKI_INLINE_REGEX } from 'src/main';
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { type EditorState, type Range } from '@codemirror/state';
 import { type SyntaxNode } from '@lezer/common';
@@ -7,6 +6,8 @@ import { syntaxTree } from '@codemirror/language';
 import { Cm6_Util } from 'src/codemirror/Cm6_Util';
 import { type ThemedToken } from 'shiki';
 import { editorLivePreviewField } from 'obsidian';
+
+const SHIKI_INLINE_REGEX = /^\{([^\s]+)\} (.*)/i; // format: `{lang} code`
 
 enum DecorationUpdateType {
 	Insert,
