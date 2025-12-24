@@ -32,20 +32,27 @@ interface RemoveDecoration {
 	to: number;
 }
 
+// Debounce delay for document changes (ms)
+const DEBOUNCE_DELAY = 150;
+
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 export function createCm6Plugin(plugin: ShikiPlugin) {
 	return ViewPlugin.fromClass(
 		class Cm6ViewPlugin {
 			decorations: DecorationSet;
 			view: EditorView;
+			private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+			private pendingUpdate: boolean = false;
+			// Track processed code blocks to avoid redundant work
+			private processedBlocks: Map<string, string> = new Map(); // key: "from-to", value: content hash
 
 			constructor(view: EditorView) {
 				this.view = view;
 				this.decorations = Decoration.none;
-				void this.updateWidgets(view);
+				void this.updateWidgets(view, { fullScan: true });
 
 				plugin.updateCm6Plugin = (): Promise<void> => {
-					return this.updateWidgets(this.view);
+					return this.updateWidgets(this.view, { fullScan: true });
 				};
 			}
 
@@ -58,11 +65,36 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			update(update: ViewUpdate): void {
 				this.decorations = this.decorations.map(update.changes);
 
-				// we handle doc changes and selection changes here
-				if (update.docChanged || update.selectionSet) {
+				if (update.docChanged) {
+					// Clear processed blocks cache on doc change since positions shifted
+					this.processedBlocks.clear();
+					
+					// Debounce document changes to avoid excessive processing during typing
+					this.scheduleUpdate(update.view);
+				} else if (update.selectionSet) {
+					// Selection changes are handled immediately (for inline code visibility)
 					this.view = update.view;
-					void this.updateWidgets(update.view, update.docChanged);
+					void this.updateWidgets(update.view, { selectionOnly: true });
 				}
+			}
+
+			/**
+			 * Schedule a debounced update for document changes
+			 */
+			private scheduleUpdate(view: EditorView): void {
+				this.pendingUpdate = true;
+				
+				if (this.debounceTimer) {
+					clearTimeout(this.debounceTimer);
+				}
+
+				this.debounceTimer = setTimeout(() => {
+					if (this.pendingUpdate) {
+						this.pendingUpdate = false;
+						this.view = view;
+						void this.updateWidgets(view, { fullScan: true });
+					}
+				}, DEBOUNCE_DELAY);
 			}
 
 			isLivePreview(state: EditorState): boolean {
@@ -71,17 +103,30 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
+			 * Simple hash function for content comparison
+			 */
+			private hashContent(content: string): string {
+				let hash = 0;
+				for (let i = 0; i < content.length; i++) {
+					const char = content.charCodeAt(i);
+					hash = ((hash << 5) - hash) + char;
+					hash = hash & hash;
+				}
+				return hash.toString(36);
+			}
+
+			/**
 			 * Updates all the widgets by traversing the syntax tree.
 			 *
 			 * @param view
-			 * @param docChanged
+			 * @param options
 			 */
-			async updateWidgets(view: EditorView, docChanged: boolean = true): Promise<void> {
+			async updateWidgets(view: EditorView, options: { fullScan?: boolean; selectionOnly?: boolean } = {}): Promise<void> {
+				const { fullScan = false, selectionOnly = false } = options;
+				
 				let lang = '';
 				let state: SyntaxNode[] = [];
 				const decorationUpdates: DecorationUpdate[] = [];
-
-				// const t1 = performance.now();
 
 				syntaxTree(view.state).iterate({
 					enter: nodeRef => {
@@ -119,9 +164,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							return;
 						}
 
-						// if !docChanged, then this change was a selection change.
-						// We only care about inline code blocks in this case, so we can skip the rest.
-						if (!docChanged) {
+						// if selectionOnly, we only care about inline code blocks
+						if (selectionOnly) {
 							return;
 						}
 
@@ -140,13 +184,27 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							if (state.length > 0 && lang !== '') {
 								const start = state[0].from;
 								const end = state[state.length - 1].to;
+								const content = Cm6_Util.getContent(view.state, start, end);
+								
+								// Skip if this block hasn't changed (content hash comparison)
+								const blockKey = `${start}-${end}`;
+								const contentHash = this.hashContent(content);
+								
+								if (!fullScan && this.processedBlocks.get(blockKey) === contentHash) {
+									// Block unchanged, skip processing
+									lang = '';
+									state = [];
+									return;
+								}
+								
+								this.processedBlocks.set(blockKey, contentHash);
 
 								decorationUpdates.push({
 									type: DecorationUpdateType.Insert,
 									from: start,
 									to: end,
 									lang,
-									content: Cm6_Util.getContent(view.state, start, end),
+									content,
 								});
 							}
 
@@ -167,30 +225,49 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					},
 				});
 
-				for (const node of decorationUpdates) {
+				// Process updates concurrently for better performance
+				const operations = await Promise.all(decorationUpdates.map(async (node) => {
 					try {
 						if (node.type === DecorationUpdateType.Remove) {
-							this.removeDecoration(node.from, node.to);
+							return { type: 'remove', from: node.from, to: node.to } as const;
 						} else if (node.type === DecorationUpdateType.Insert) {
 							const decorations = await this.buildDecorations(node.hideTo ?? node.from, node.to, node.lang, node.content);
-							this.removeDecoration(node.from, node.to);
-							if (node.hideLang) {
-								// add the decoration that hides the language tag
-								decorations.unshift(Decoration.replace({}).range(node.from, node.hideTo));
-							}
-							// add the highlight decorations
-							this.addDecoration(node.from, node.to, decorations);
+							return { 
+								type: 'insert', 
+								from: node.from, 
+								to: node.to, 
+								decorations,
+								hideLang: node.hideLang,
+								hideTo: node.hideTo
+							} as const;
 						}
+						return null;
 					} catch (e) {
 						console.error(e);
+						return null;
+					}
+				}));
+
+				// Apply updates synchronously
+				for (const op of operations) {
+					if (!op) continue;
+
+					if (op.type === 'remove') {
+						this.removeDecoration(op.from, op.to);
+					} else if (op.type === 'insert') {
+						this.removeDecoration(op.from, op.to);
+						const decorations = op.decorations;
+						
+						if (op.hideLang && op.hideTo) {
+							decorations.unshift(Decoration.replace({}).range(op.from, op.hideTo));
+						}
+						this.addDecoration(op.from, op.to, decorations);
 					}
 				}
 
 				if (decorationUpdates.length > 0) {
 					this.view.dispatch(this.view.state.update({}));
 				}
-
-				// console.log('Traversed syntax tree in', performance.now() - t1, 'ms');
 			}
 
 			/**
@@ -277,6 +354,10 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * Triggered by codemirror when the view plugin is destroyed.
 			 */
 			destroy(): void {
+				if (this.debounceTimer) {
+					clearTimeout(this.debounceTimer);
+				}
+				this.processedBlocks.clear();
 				this.decorations = Decoration.none;
 			}
 		},
