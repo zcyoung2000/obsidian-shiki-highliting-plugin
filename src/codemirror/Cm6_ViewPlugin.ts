@@ -33,18 +33,28 @@ interface RemoveDecoration {
 }
 
 // Debounce delay for document changes (ms)
-const DEBOUNCE_DELAY = 150;
+const DEBOUNCE_DELAY = 100;
+
+// Cache for processed code blocks: key = content hash, value = decorations
+interface CachedBlock {
+	contentHash: string;
+	decorations: Range<Decoration>[];
+}
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 export function createCm6Plugin(plugin: ShikiPlugin) {
+	// Shared cache across plugin instances (persists across view updates)
+	const blockCache = new Map<string, CachedBlock>();
+	const CACHE_LIMIT = 50;
+
 	return ViewPlugin.fromClass(
 		class Cm6ViewPlugin {
 			decorations: DecorationSet;
 			view: EditorView;
 			private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-			private pendingUpdate: boolean = false;
-			// Track processed code blocks to avoid redundant work
-			private processedBlocks: Map<string, string> = new Map(); // key: "from-to", value: content hash
+			private pendingChangedRange: { from: number; to: number } | null = null;
+			// Track which blocks have been rendered (by content hash)
+			private renderedBlocks: Map<string, string> = new Map(); // key: position key, value: content hash
 
 			constructor(view: EditorView) {
 				this.view = view;
@@ -52,7 +62,12 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				void this.updateWidgets(view, { fullScan: true });
 
 				plugin.updateCm6Plugin = (): Promise<void> => {
-					return this.updateWidgets(this.view, { fullScan: true });
+					// Only do full scan if decorations are empty (first load or theme change)
+					if (this.decorations === Decoration.none) {
+						return this.updateWidgets(this.view, { fullScan: true });
+					}
+					// Otherwise just refresh without forcing re-tokenize
+					return this.updateWidgets(this.view, { fullScan: false });
 				};
 			}
 
@@ -66,11 +81,20 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				this.decorations = this.decorations.map(update.changes);
 
 				if (update.docChanged) {
-					// Clear processed blocks cache on doc change since positions shifted
-					this.processedBlocks.clear();
+					// Clear rendered blocks tracking since positions have shifted
+					this.renderedBlocks.clear();
 					
-					// Debounce document changes to avoid excessive processing during typing
-					this.scheduleUpdate(update.view);
+					// Get the range of changes
+					let changedFrom = Infinity;
+					let changedTo = -Infinity;
+					
+					update.changes.iterChanges((fromA, toA, fromB, toB) => {
+						changedFrom = Math.min(changedFrom, fromB);
+						changedTo = Math.max(changedTo, toB);
+					});
+					
+					// Debounce and only update the affected range
+					this.scheduleUpdate(update.view, changedFrom, changedTo);
 				} else if (update.selectionSet) {
 					// Selection changes are handled immediately (for inline code visibility)
 					this.view = update.view;
@@ -79,20 +103,28 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Schedule a debounced update for document changes
+			 * Schedule a debounced update for document changes, tracking the affected range
 			 */
-			private scheduleUpdate(view: EditorView): void {
-				this.pendingUpdate = true;
+			private scheduleUpdate(view: EditorView, changedFrom: number, changedTo: number): void {
+				// Merge with pending range if exists
+				if (this.pendingChangedRange) {
+					this.pendingChangedRange.from = Math.min(this.pendingChangedRange.from, changedFrom);
+					this.pendingChangedRange.to = Math.max(this.pendingChangedRange.to, changedTo);
+				} else {
+					this.pendingChangedRange = { from: changedFrom, to: changedTo };
+				}
 				
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
 
 				this.debounceTimer = setTimeout(() => {
-					if (this.pendingUpdate) {
-						this.pendingUpdate = false;
-						this.view = view;
-						void this.updateWidgets(view, { fullScan: true });
+					const range = this.pendingChangedRange;
+					this.pendingChangedRange = null;
+					this.view = view;
+					
+					if (range) {
+						void this.updateWidgets(view, { changedRange: range });
 					}
 				}, DEBOUNCE_DELAY);
 			}
@@ -103,16 +135,24 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Simple hash function for content comparison
+			 * Simple hash function for content
 			 */
-			private hashContent(content: string): string {
+			private hashContent(lang: string, content: string): string {
 				let hash = 0;
-				for (let i = 0; i < content.length; i++) {
-					const char = content.charCodeAt(i);
+				const str = lang + ':' + content;
+				for (let i = 0; i < str.length; i++) {
+					const char = str.charCodeAt(i);
 					hash = ((hash << 5) - hash) + char;
 					hash = hash & hash;
 				}
 				return hash.toString(36);
+			}
+
+			/**
+			 * Check if a code block overlaps with the changed range
+			 */
+			private blockOverlapsRange(blockFrom: number, blockTo: number, rangeFrom: number, rangeTo: number): boolean {
+				return blockFrom <= rangeTo && blockTo >= rangeFrom;
 			}
 
 			/**
@@ -121,8 +161,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * @param view
 			 * @param options
 			 */
-			async updateWidgets(view: EditorView, options: { fullScan?: boolean; selectionOnly?: boolean } = {}): Promise<void> {
-				const { fullScan = false, selectionOnly = false } = options;
+			async updateWidgets(view: EditorView, options: { fullScan?: boolean; selectionOnly?: boolean; changedRange?: { from: number; to: number } } = {}): Promise<void> {
+				const { fullScan = false, selectionOnly = false, changedRange } = options;
 				
 				let lang = '';
 				let state: SyntaxNode[] = [];
@@ -184,20 +224,15 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							if (state.length > 0 && lang !== '') {
 								const start = state[0].from;
 								const end = state[state.length - 1].to;
-								const content = Cm6_Util.getContent(view.state, start, end);
 								
-								// Skip if this block hasn't changed (content hash comparison)
-								const blockKey = `${start}-${end}`;
-								const contentHash = this.hashContent(content);
-								
-								if (!fullScan && this.processedBlocks.get(blockKey) === contentHash) {
-									// Block unchanged, skip processing
+								// Skip blocks that don't overlap with the changed range (unless fullScan)
+								if (!fullScan && changedRange && !this.blockOverlapsRange(start, end, changedRange.from, changedRange.to)) {
 									lang = '';
 									state = [];
 									return;
 								}
 								
-								this.processedBlocks.set(blockKey, contentHash);
+								const content = Cm6_Util.getContent(view.state, start, end);
 
 								decorationUpdates.push({
 									type: DecorationUpdateType.Insert,
@@ -232,6 +267,10 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							return { type: 'remove', from: node.from, to: node.to } as const;
 						} else if (node.type === DecorationUpdateType.Insert) {
 							const decorations = await this.buildDecorations(node.hideTo ?? node.from, node.to, node.lang, node.content);
+							if (decorations === null) {
+								// Block already rendered, skip
+								return { type: 'skip' } as const;
+							}
 							return { 
 								type: 'insert', 
 								from: node.from, 
@@ -249,11 +288,13 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				}));
 
 				// Apply updates synchronously
+				let hasChanges = false;
 				for (const op of operations) {
-					if (!op) continue;
+					if (!op || op.type === 'skip') continue;
 
 					if (op.type === 'remove') {
 						this.removeDecoration(op.from, op.to);
+						hasChanges = true;
 					} else if (op.type === 'insert') {
 						this.removeDecoration(op.from, op.to);
 						const decorations = op.decorations;
@@ -262,10 +303,11 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							decorations.unshift(Decoration.replace({}).range(op.from, op.hideTo));
 						}
 						this.addDecoration(op.from, op.to, decorations);
+						hasChanges = true;
 					}
 				}
 
-				if (decorationUpdates.length > 0) {
+				if (hasChanges) {
 					this.view.dispatch(this.view.state.update({}));
 				}
 			}
@@ -309,16 +351,39 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Builds mark decorations for a given range, laguage and content.
+			 * Builds mark decorations for a given range, language and content.
+			 * Uses cache to avoid re-tokenizing unchanged content.
 			 *
 			 * @param from
 			 * @param to
 			 * @param language
 			 * @param content
 			 */
-			async buildDecorations(from: number, to: number, language: string, content: string): Promise<Range<Decoration>[]> {
+			async buildDecorations(from: number, to: number, language: string, content: string): Promise<Range<Decoration>[] | null> {
 				if (language === '') {
 					return [];
+				}
+
+				const contentHash = this.hashContent(language, content);
+				const posKey = `${from}-${to}`;
+				
+				// Check if this exact block (same position, same content) was already rendered
+				if (this.renderedBlocks.get(posKey) === contentHash) {
+					return null; // Signal to skip this block
+				}
+
+				// Check cache for this content
+				const cached = blockCache.get(contentHash);
+				if (cached) {
+					// Rebuild decorations with correct positions from cached tokens
+					this.renderedBlocks.set(posKey, contentHash);
+					// Clone and adjust positions
+					return cached.decorations.map(d => {
+						const spec = (d as unknown as { value: { spec: { attributes: { style: string; class: string } } } }).value.spec;
+						return Decoration.mark({
+							attributes: spec.attributes,
+						}).range(from + (d.from - cached.decorations[0].from), from + (d.to - cached.decorations[0].from));
+					});
 				}
 
 				const highlight = await plugin.highlighter.getHighlightTokens(content, language.toLowerCase());
@@ -347,6 +412,14 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					);
 				}
 
+				// Cache the result
+				if (blockCache.size >= CACHE_LIMIT) {
+					const firstKey = blockCache.keys().next().value;
+					if (firstKey) blockCache.delete(firstKey);
+				}
+				blockCache.set(contentHash, { contentHash, decorations: decorations.slice() });
+				this.renderedBlocks.set(posKey, contentHash);
+
 				return decorations;
 			}
 
@@ -357,7 +430,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
-				this.processedBlocks.clear();
+				this.renderedBlocks.clear();
 				this.decorations = Decoration.none;
 			}
 		},
