@@ -3,13 +3,16 @@ import {
 	bundledLanguages,
 	createHighlighter,
 	type LanguageRegistration,
-	type Highlighter,
-	type TokensResult,
 	type BundledLanguage,
 	type ThemedToken,
+	type TokensResult,
+	type Highlighter,
 } from 'shiki';
 import { ObsidianTheme } from 'src/themes/ObsidianTheme';
 import { normalizePath, Notice } from 'obsidian';
+import { shikiWorkerManager } from 'src/workers/ShikiWorkerManager';
+import type { SerializableToken, InitMessage } from 'src/workers/types';
+import { WorkerMessageType } from 'src/workers/types';
 
 interface CustomTheme {
 	name: string;
@@ -30,16 +33,28 @@ export class CodeHighlighter {
 	obsidianTheme: ObsidianTheme;
 
 	supportedLanguages!: string[];
-	shiki!: Highlighter;
+	shiki!: Highlighter | null;
 	customThemes!: CustomTheme[];
 	customLanguages!: LanguageRegistration[];
+
+	// Worker 支持（暂时禁用，使用同步模式）
+	private useWorker = false;
+	private workerAvailable = false;
+	private loadedLanguages = new Set<string>();
+
+	// 缓存主题标识符，避免重复查询
+	private cachedThemeIdentifier: string | null = null;
 
 	constructor(plugin: ShikiPlugin) {
 		this.plugin = plugin;
 		this.obsidianTheme = new ObsidianTheme(this.plugin);
+		this.shiki = null;
 	}
 
 	async load(): Promise<void> {
+		// 设置 app 实例给 Worker 管理器
+		shikiWorkerManager.setPluginApp(this.plugin.app);
+
 		await this.loadCustomThemes();
 		await this.loadCustomLanguages();
 		await this.loadShiki();
@@ -48,7 +63,13 @@ export class CodeHighlighter {
 	}
 
 	async unload(): Promise<void> {
-		// Shiki cleanup is handled automatically
+		if (this.workerAvailable) {
+			shikiWorkerManager.dispose();
+		}
+		if (this.shiki) {
+			this.shiki.dispose();
+			this.shiki = null;
+		}
 	}
 
 	async loadCustomLanguages(): Promise<void> {
@@ -121,10 +142,61 @@ export class CodeHighlighter {
 
 	async loadShiki(): Promise<void> {
 		const theme = await this.obsidianTheme.getTheme();
-		this.shiki = await createHighlighter({
-			themes: [theme],
-			langs: this.customLanguages,
-		});
+
+		// 如果已经决定使用同步模式，直接初始化 shiki
+		if (!this.useWorker) {
+			console.debug('Shiki: Using synchronous mode (skipping Worker)');
+			// 不等待初始化完成，立即返回
+			// 初始化在后台进行
+			this.initializeShikiInBackground(theme);
+			return;
+		}
+
+		// 尝试使用 Web Worker
+		try {
+			console.debug('Shiki: Initializing Worker (this may take a while due to large file size)...');
+			const initMsg: InitMessage = {
+				type: WorkerMessageType.INIT,
+				theme,
+				customLanguages: this.customLanguages,
+			};
+
+			// Worker 文件很大（9MB），需要更长的超时时间
+			const initPromise = shikiWorkerManager.init(initMsg);
+			const timeoutPromise = new Promise<never>((_, reject) =>
+				setTimeout(() => reject(new Error('Worker init timeout')), 25000)
+			);
+
+			await Promise.race([initPromise, timeoutPromise]);
+			this.workerAvailable = true;
+			console.debug('Shiki: Worker initialized successfully, using Worker mode');
+			return;
+		} catch (error) {
+			console.warn('Shiki: Worker initialization failed, falling back to sync mode:', error);
+			this.useWorker = false;
+			this.workerAvailable = false;
+		}
+
+		// 回退到同步模式
+		console.debug('Shiki: Initializing synchronous Shiki...');
+		this.initializeShikiInBackground(theme);
+	}
+
+	/**
+	 * 在后台初始化 Shiki，不阻塞插件加载
+	 */
+	private async initializeShikiInBackground(theme: any): Promise<void> {
+		try {
+			console.debug('Shiki: Starting background initialization...');
+			const startTime = performance.now();
+			this.shiki = await createHighlighter({
+				themes: [theme],
+				langs: [], // 先不加载语言，按需加载
+			});
+			console.debug(`Shiki: Background initialization took ${(performance.now() - startTime).toFixed(0)}ms`);
+		} catch (e) {
+			console.error('Shiki: Background initialization failed:', e);
+		}
 	}
 
 	/**
@@ -152,6 +224,17 @@ export class CodeHighlighter {
 			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
 		}
 
+		// 如果使用 Worker 模式，不需要 highlightToHtml
+		// 因为 Worker 主要用于 tokens，而不是 HTML
+		if (this.workerAvailable) {
+			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
+		}
+
+		// 同步模式
+		if (!this.shiki) {
+			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
+		}
+
 		// load bundled language when needed
 		if (!this.shiki.getLoadedLanguages().includes(language)) {
 			await this.shiki.loadLanguage(language as BundledLanguage);
@@ -168,15 +251,72 @@ export class CodeHighlighter {
 		if (!this.obsidianSafeLanguageNames().includes(lang)) {
 			return undefined;
 		}
+
+		// 使用缓存的主题标识符，避免重复查询
+		if (!this.cachedThemeIdentifier) {
+			this.cachedThemeIdentifier = await this.obsidianTheme.getThemeIdentifier();
+		}
+		const theme = this.cachedThemeIdentifier;
+
+		// Worker 模式
+		if (this.workerAvailable) {
+			try {
+				// 按需加载语言
+				if (!this.loadedLanguages.has(lang)) {
+					await shikiWorkerManager.loadLanguage(lang);
+					this.loadedLanguages.add(lang);
+				}
+
+				// 从 Worker 获取 tokens
+				const tokens = await shikiWorkerManager.highlightTokens(code, lang, theme);
+				return this.convertToTokensResult(tokens);
+			} catch (error) {
+				console.error('Shiki: Worker highlight failed, falling back to sync:', error);
+				// 回退到同步模式
+				this.workerAvailable = false;
+				this.useWorker = false;
+			}
+		}
+
+		// 同步模式（回退）
+		if (!this.shiki) {
+			// 如果 shiki 还没有初始化，需要先初始化
+			console.warn('Shiki: Sync mode not initialized, initializing now...');
+			try {
+				const theme = await this.obsidianTheme.getTheme();
+				this.shiki = await createHighlighter({
+					themes: [theme],
+					langs: this.customLanguages,
+				});
+			} catch (e) {
+				console.error('Shiki: Failed to initialize sync mode:', e);
+				return undefined;
+			}
+		}
+
+		if (!this.shiki) {
+			return undefined;
+		}
+
 		// load bundled language when needed
 		if (!this.shiki.getLoadedLanguages().includes(lang)) {
 			await this.shiki.loadLanguage(lang as BundledLanguage);
 		}
-		const theme = await this.obsidianTheme.getThemeIdentifier();
+
+		// 直接处理，Shiki 已经足够快
 		return this.shiki.codeToTokens(code, {
 			lang: lang as BundledLanguage,
 			theme,
 		});
+	}
+
+	/**
+	 * 将 SerializableToken[][] 转换为 TokensResult 格式
+	 */
+	private convertToTokensResult(tokens: SerializableToken[][]): TokensResult {
+		return {
+			tokens,
+		} as TokensResult;
 	}
 
 	renderTokens(tokens: ThemedToken[], parent: HTMLElement): void {
@@ -205,6 +345,13 @@ export class CodeHighlighter {
 				(fontStyle & 4) !== 0 ? 'shiki-ul' : undefined,
 			].filter(Boolean) as string[],
 		};
+	}
+
+	/**
+	 * 清除主题缓存（主题变更时调用）
+	 */
+	clearThemeCache(): void {
+		this.cachedThemeIdentifier = null;
 	}
 
 	/**

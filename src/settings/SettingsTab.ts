@@ -43,6 +43,11 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				dropdown.setValue(this.plugin.settings.darkTheme).onChange(async value => {
 					this.plugin.settings.darkTheme = value;
 					await this.plugin.saveSettings();
+					// 清除主题缓存并重新渲染
+					this.plugin.highlighter.clearThemeCache();
+					if (this.plugin.updateCm6Plugin) {
+						await this.plugin.updateCm6Plugin();
+					}
 				});
 			});
 
@@ -54,6 +59,11 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				dropdown.setValue(this.plugin.settings.lightTheme).onChange(async value => {
 					this.plugin.settings.lightTheme = value;
 					await this.plugin.saveSettings();
+					// 清除主题缓存并重新渲染
+					this.plugin.highlighter.clearThemeCache();
+					if (this.plugin.updateCm6Plugin) {
+						await this.plugin.updateCm6Plugin();
+					}
 				});
 			});
 

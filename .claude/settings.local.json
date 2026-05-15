@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bun run format:*)",
+      "Bash(bun run check)",
+      "Bash(bun run tsc:*)",
+      "Bash(bun run lint)",
+      "Bash(bun run test:*)",
+      "Bash(./quick-install.sh:*)",
+      "Bash(bun run build)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
