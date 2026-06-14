@@ -36,9 +36,7 @@ interface RemoveDecoration {
 const DEBOUNCE_DELAY = 100;
 
 // Pre-render configuration
-const PRE_RENDER_IDLE_DELAY = 300; // ms to wait after visible render before starting pre-render
 const PRE_RENDER_BATCH_SIZE = 3; // number of code blocks to pre-render per idle batch
-const PRE_RENDER_BATCH_DELAY = 50; // ms between pre-render batches
 
 // Cache for processed code blocks: key = content hash, value = decorations
 interface CachedBlock {
@@ -61,7 +59,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			// Track which blocks have been rendered (by content hash)
 			private renderedBlocks: Map<string, string> = new Map(); // key: position key, value: content hash
 			// Pre-render state
-			private preRenderTimer: ReturnType<typeof setTimeout> | null = null;
+			private preRenderTimer: number | null = null;
 			private preRenderAbortController: AbortController | null = null;
 
 			constructor(view: EditorView) {
@@ -152,17 +150,11 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * 延迟初始渲染，等待 Shiki 初始化完成
 			 */
 			private async delayedInitialRender(view: EditorView): Promise<void> {
-				// 等待 Shiki 初始化
-				let attempts = 0;
-				const maxAttempts = 100; // 最多等待 10 秒
-
-				while (!plugin.highlighter.shiki && attempts < maxAttempts) {
-					await new Promise(resolve => setTimeout(resolve, 100));
-					attempts++;
-				}
+				// 用 Promise 等待，不轮询
+				await plugin.highlighter.waitUntilReady();
 
 				if (!plugin.highlighter.shiki) {
-					console.debug('Shiki: Timed out waiting for initialization');
+					console.debug('Shiki: Initialization completed but shiki instance not available');
 					return;
 				}
 
@@ -465,12 +457,16 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 
 			/**
 			 * Schedule idle-time pre-rendering of code blocks that are not yet in the viewport.
-			 * This pre-warms the cache so when the user scrolls, highlighting appears instantly.
+			 * Uses requestIdleCallback to only run when the browser is genuinely idle.
 			 */
 			private schedulePreRender(view: EditorView): void {
 				// Cancel any pending pre-render
-				if (this.preRenderTimer) {
-					clearTimeout(this.preRenderTimer);
+				if (this.preRenderTimer !== null) {
+					if (typeof cancelIdleCallback === 'function') {
+						cancelIdleCallback(this.preRenderTimer);
+					} else {
+						clearTimeout(this.preRenderTimer);
+					}
 					this.preRenderTimer = null;
 				}
 				if (this.preRenderAbortController) {
@@ -478,16 +474,38 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					this.preRenderAbortController = null;
 				}
 
-				this.preRenderTimer = setTimeout(() => {
-					this.preRenderTimer = null;
-					void this.preRenderOffscreenBlocks(view);
-				}, PRE_RENDER_IDLE_DELAY);
+				// Use requestIdleCallback if available, otherwise fall back to setTimeout
+				if (typeof requestIdleCallback === 'function') {
+					this.preRenderTimer = requestIdleCallback(() => {
+						this.preRenderTimer = null;
+						void this.preRenderOffscreenBlocks(view);
+					}, { timeout: 2000 });
+				} else {
+					this.preRenderTimer = window.setTimeout(() => {
+						this.preRenderTimer = null;
+						void this.preRenderOffscreenBlocks(view);
+					}, 300);
+				}
+			}
+
+			/**
+			 * Wait for the next idle period or setTimeout fallback.
+			 * Yields control to the browser so user interactions are not blocked.
+			 */
+			private yieldToMain(): Promise<void> {
+				return new Promise(resolve => {
+					if (typeof requestIdleCallback === 'function') {
+						requestIdleCallback(() => resolve(), { timeout: 100 });
+					} else {
+						setTimeout(resolve, 0);
+					}
+				});
 			}
 
 			/**
 			 * Pre-render code blocks that are outside the current viewport.
-			 * Uses the full document text to find all code blocks via regex,
-			 * then processes them in batches to avoid blocking the main thread.
+			 * Tokenizes one block at a time, yielding to the main thread after each
+			 * to prevent Shiki's synchronous codeToTokens() from causing frame drops.
 			 */
 			private async preRenderOffscreenBlocks(view: EditorView): Promise<void> {
 				const abortController = new AbortController();
@@ -524,56 +542,55 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 
 					console.debug(`Shiki: Pre-rendering ${offscreenBlocks.length} off-screen code blocks`);
 
-					// Process in batches to avoid blocking
-					for (let i = 0; i < offscreenBlocks.length; i += PRE_RENDER_BATCH_SIZE) {
+					// Process ONE block at a time, yielding to main thread after each.
+					// This is critical because codeToTokens() is synchronous and CPU-intensive.
+					// Without yielding, tokenizing multiple blocks back-to-back would freeze the UI.
+					for (let i = 0; i < offscreenBlocks.length; i++) {
 						if (abortController.signal.aborted) return;
 
-						const batch = offscreenBlocks.slice(i, i + PRE_RENDER_BATCH_SIZE);
+						const block = offscreenBlocks[i];
+						const contentHash = this.hashContent(block.lang, block.content);
 
-						// Pre-render: just warm the cache, don't create decorations yet
-						await Promise.all(batch.map(async (block) => {
-							if (abortController.signal.aborted) return;
-							const contentHash = this.hashContent(block.lang, block.content);
-							
-							// Double-check cache hasn't been filled by another path
-							if (blockCache.has(contentHash)) return;
+						// Double-check cache hasn't been filled by another path
+						if (blockCache.has(contentHash)) continue;
 
-							try {
-								const highlight = await plugin.highlighter.getHighlightTokens(block.content, block.lang.toLowerCase());
-								if (!highlight || abortController.signal.aborted) return;
+						try {
+							const highlight = await plugin.highlighter.getHighlightTokens(block.content, block.lang.toLowerCase());
+							if (!highlight || abortController.signal.aborted) continue;
 
-								const tokens = highlight.tokens.flat(1);
-								const decorations: Range<Decoration>[] = [];
-								// Use 0-based positions for cache (will be rebased when applied)
-								let offset = 0;
-								for (let j = 0; j < tokens.length; j++) {
-									const token = tokens[j];
-									const nextToken: ThemedToken | undefined = tokens[j + 1];
-									const tokenStyle = plugin.highlighter.getTokenStyle(token);
-									decorations.push(
-										Decoration.mark({
-											attributes: {
-												style: tokenStyle.style,
-												class: tokenStyle.classes.join(' '),
-											},
-										}).range(offset + token.offset, nextToken ? offset + nextToken.offset : offset + token.offset + token.content.length),
-									);
-								}
-
-								// Store in cache with position-independent keys
-								if (blockCache.size >= CACHE_LIMIT) {
-									const firstKey = blockCache.keys().next().value;
-									if (firstKey) blockCache.delete(firstKey);
-								}
-								blockCache.set(contentHash, { contentHash, decorations: decorations.slice() });
-							} catch {
-								// Silently skip failed pre-renders
+							const tokens = highlight.tokens.flat(1);
+							const decorations: Range<Decoration>[] = [];
+							// Use 0-based positions for cache (will be rebased when applied)
+							const offset = 0;
+							for (let j = 0; j < tokens.length; j++) {
+								const token = tokens[j];
+								const nextToken: ThemedToken | undefined = tokens[j + 1];
+								const tokenStyle = plugin.highlighter.getTokenStyle(token);
+								decorations.push(
+									Decoration.mark({
+										attributes: {
+											style: tokenStyle.style,
+											class: tokenStyle.classes.join(' '),
+										},
+									}).range(offset + token.offset, nextToken ? offset + nextToken.offset : offset + token.offset + token.content.length),
+								);
 							}
-						}));
 
-						// Yield to main thread between batches
-						if (i + PRE_RENDER_BATCH_SIZE < offscreenBlocks.length) {
-							await new Promise(resolve => setTimeout(resolve, PRE_RENDER_BATCH_DELAY));
+							// Store in cache with position-independent keys
+							if (blockCache.size >= CACHE_LIMIT) {
+								const firstKey = blockCache.keys().next().value;
+								if (firstKey) blockCache.delete(firstKey);
+							}
+							blockCache.set(contentHash, { contentHash, decorations: decorations.slice() });
+						} catch {
+							// Silently skip failed pre-renders
+						}
+
+						// **Key optimization**: Yield to main thread after EACH block.
+						// codeToTokens() is sync CPU work; without yielding here, the browser
+						// can't process user input or repaint between blocks.
+						if (i + 1 < offscreenBlocks.length) {
+							await this.yieldToMain();
 						}
 					}
 
@@ -703,8 +720,12 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
-				if (this.preRenderTimer) {
-					clearTimeout(this.preRenderTimer);
+				if (this.preRenderTimer !== null) {
+					if (typeof cancelIdleCallback === 'function') {
+						cancelIdleCallback(this.preRenderTimer);
+					} else {
+						clearTimeout(this.preRenderTimer);
+					}
 				}
 				if (this.preRenderAbortController) {
 					this.preRenderAbortController.abort();
