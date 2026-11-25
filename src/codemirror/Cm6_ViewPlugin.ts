@@ -35,20 +35,47 @@ interface RemoveDecoration {
 // Debounce delay for document changes (ms)
 const DEBOUNCE_DELAY = 100;
 
-// Pre-render configuration
-const PRE_RENDER_BATCH_SIZE = 3; // number of code blocks to pre-render per idle batch
+// 最大缓存块数
+const CACHE_LIMIT = 200;
 
-// Cache for processed code blocks: key = content hash, value = decorations
+// 预渲染覆盖范围：视口前后各预渲染的字符数。
+// 用户快速滚动 1~2 秒内能到达的区域都提前 tokenize 入缓存，
+// 这样滑过去时 buildDecorations 命中缓存即时重建，不再“等一会”。
+const PRE_RENDER_MARGIN = 8000;
+
+// 缓存的 token 元信息（相对块起始的位置）。与文档位置无关，
+// 应用时按块的 from 一次性重建带绝对位置的 decorations。
+interface CachedToken {
+	offset: number;
+	length: number;
+	style: string;
+	classes: string;
+}
+
 interface CachedBlock {
 	contentHash: string;
-	decorations: Range<Decoration>[];
+	tokens: CachedToken[];
+}
+
+// 视图实例的公共接口（用于多视图协调：分屏 / 多标签）
+interface ViewPluginInstance {
+	refresh(opts?: { forceFull?: boolean }): Promise<void>;
 }
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 export function createCm6Plugin(plugin: ShikiPlugin) {
-	// Shared cache across plugin instances (persists across view updates)
+	// 跨视图共享的缓存（相同内容只 tokenize 一次，所有视图复用）
 	const blockCache = new Map<string, CachedBlock>();
-	const CACHE_LIMIT = 200; // 增加缓存大小以支持大文档
+	// 所有活跃视图实例（支持分屏 / 多标签，刷新时遍历全部）
+	const activeViews = new Set<ViewPluginInstance>();
+
+	// 暴露给 plugin 的刷新入口：刷新所有视图。
+	// forceFull = true 时清空缓存全量重建（用于主题切换 / reload）。
+	plugin.updateCm6Plugin = async (opts?: { forceFull?: boolean }): Promise<void> => {
+		for (const instance of activeViews) {
+			await instance.refresh(opts);
+		}
+	};
 
 	return ViewPlugin.fromClass(
 		class Cm6ViewPlugin {
@@ -56,59 +83,66 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			view: EditorView;
 			private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 			private pendingChangedRange: { from: number; to: number } | null = null;
-			// Track which blocks have been rendered (by content hash)
-			private renderedBlocks: Map<string, string> = new Map(); // key: position key, value: content hash
-			// Pre-render state
+			// 已渲染块追踪（位置 key → content hash），避免对同一位置重复 tokenize
+			private renderedBlocks = new Map<string, string>();
+			// 全文档代码块列表缓存（docChanged 时失效），预渲染复用避免重复正则扫描
+			private allBlocksCache: InsertDecoration[] | null = null;
+			// 预渲染状态
 			private preRenderTimer: number | null = null;
 			private preRenderAbortController: AbortController | null = null;
 
 			constructor(view: EditorView) {
 				this.view = view;
 				this.decorations = Decoration.none;
+				activeViews.add(this);
 				// 延迟初始化，等待 Shiki 准备好
 				void this.delayedInitialRender(view);
+			}
 
-				plugin.updateCm6Plugin = (): Promise<void> => {
-					// Only do full scan if decorations are empty (first load or theme change)
-					if (this.decorations === Decoration.none) {
-						return this.updateWidgets(this.view, { fullScan: true });
-					}
-					// Otherwise just refresh without forcing re-tokenize
-					return this.updateWidgets(this.view, { fullScan: false });
-				};
+			/**
+			 * 刷新入口（由 plugin.updateCm6Plugin 调用，遍历所有视图）。
+			 */
+			async refresh(opts: { forceFull?: boolean } = {}): Promise<void> {
+				if (opts.forceFull || this.decorations === Decoration.none) {
+					// 全量重建：清空所有缓存，重新 tokenize。
+					// 先渲染视口内（即时可见），视口外由预渲染在空闲时补齐，避免 reload 卡顿。
+					this.decorations = Decoration.none;
+					this.renderedBlocks.clear();
+					blockCache.clear();
+					this.allBlocksCache = null;
+					await this.updateWidgets(this.view, {});
+				} else {
+					// 已有装饰：刷新视口内（主题色变化等需要重新应用装饰）
+					await this.updateWidgets(this.view, {});
+				}
 			}
 
 			/**
 			 * Triggered by codemirror when the view updates.
-			 * Depending on the update type, the decorations are either updated or recreated.
-			 *
-			 * @param update
 			 */
 			update(update: ViewUpdate): void {
 				this.decorations = this.decorations.map(update.changes);
 
 				if (update.docChanged) {
-					// Clear rendered blocks tracking since positions have shifted
+					// 文档变化导致位置全部偏移，位置相关缓存全部失效
 					this.renderedBlocks.clear();
-					
-					// Get the range of changes
+					this.allBlocksCache = null;
+
 					let changedFrom = Infinity;
 					let changedTo = -Infinity;
-					
-					update.changes.iterChanges((fromA, toA, fromB, toB) => {
+
+					update.changes.iterChanges((_fromA, _toA, fromB, toB) => {
 						changedFrom = Math.min(changedFrom, fromB);
 						changedTo = Math.max(changedTo, toB);
 					});
-					
-					// Debounce and only update the affected range
+
 					this.scheduleUpdate(update.view, changedFrom, changedTo);
 				} else if (update.viewportChanged) {
-					// 视口变化时，重新渲染可见区域
+					// 视口变化：渲染新进入视口的块（已渲染块命中 renderedBlocks 跳过，无 tokenize 成本）
 					this.view = update.view;
-					void this.updateWidgets(update.view, { fullScan: false });
-
+					void this.updateWidgets(update.view, {});
 				} else if (update.selectionSet) {
-					// Selection changes are handled immediately (for inline code visibility)
+					// 光标变化：只处理 inline code 的可见性
 					this.view = update.view;
 					void this.updateWidgets(update.view, { selectionOnly: true });
 				}
@@ -118,14 +152,13 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * Schedule a debounced update for document changes, tracking the affected range
 			 */
 			private scheduleUpdate(view: EditorView, changedFrom: number, changedTo: number): void {
-				// Merge with pending range if exists
 				if (this.pendingChangedRange) {
 					this.pendingChangedRange.from = Math.min(this.pendingChangedRange.from, changedFrom);
 					this.pendingChangedRange.to = Math.max(this.pendingChangedRange.to, changedTo);
 				} else {
 					this.pendingChangedRange = { from: changedFrom, to: changedTo };
 				}
-				
+
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
@@ -134,7 +167,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					const range = this.pendingChangedRange;
 					this.pendingChangedRange = null;
 					this.view = view;
-					
+
 					if (range) {
 						void this.updateWidgets(view, { changedRange: range });
 					}
@@ -150,7 +183,6 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * 延迟初始渲染，等待 Shiki 初始化完成
 			 */
 			private async delayedInitialRender(view: EditorView): Promise<void> {
-				// 用 Promise 等待，不轮询
 				await plugin.highlighter.waitUntilReady();
 
 				if (!plugin.highlighter.shiki) {
@@ -159,8 +191,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				}
 
 				console.debug('Shiki: Initialized, starting document render');
-				// 渲染所有代码块
-				await this.updateWidgets(view, { fullScan: true });
+				await this.updateWidgets(view, {});
 			}
 
 			/**
@@ -171,25 +202,19 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				const str = lang + ':' + content;
 				for (let i = 0; i < str.length; i++) {
 					const char = str.charCodeAt(i);
-					hash = ((hash << 5) - hash) + char;
+					hash = (hash << 5) - hash + char;
 					hash = hash & hash;
 				}
 				return hash.toString(36);
 			}
 
 			/**
-			 * Check if a code block overlaps with the changed range
-			 */
-			private blockOverlapsRange(blockFrom: number, blockTo: number, rangeFrom: number, rangeTo: number): boolean {
-				return blockFrom <= rangeTo && blockTo >= rangeFrom;
-			}
-
-			/**
 			 * Collect all code blocks from the full document text using regex.
-			 * This finds blocks that may be outside the parsed syntax tree range.
-			 * Returns blocks sorted by position.
+			 * 结果按文档内容缓存，docChanged 时失效，避免预渲染时重复全文档正则扫描。
 			 */
 			private collectAllCodeBlocks(view: EditorView): InsertDecoration[] {
+				if (this.allBlocksCache) return this.allBlocksCache;
+
 				const doc = view.state.doc;
 				const text = doc.toString();
 				const blocks: InsertDecoration[] = [];
@@ -215,35 +240,26 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				while (i < fences.length) {
 					const open = fences[i];
 					if (!open.lang) {
-						// This is a closing fence without a matching open, skip
 						i++;
 						continue;
 					}
 
-					// Find the matching close fence
 					let closeIdx = -1;
 					for (let j = i + 1; j < fences.length; j++) {
 						const candidate = fences[j];
-						// A closing fence must use the same fence character and not have a language
 						if (candidate.fence === open.fence && !candidate.lang) {
 							closeIdx = j;
 							break;
 						}
-						// If we encounter another opening fence of the same type, stop
 						if (candidate.lang) {
-							// This is another opening block; the previous one is unclosed
 							break;
 						}
 					}
 
 					if (closeIdx >= 0) {
-						// We have a complete block: content is between open.lineEnd and close.pos
-						const contentStart = open.lineEnd + 1; // +1 for newline
+						const contentStart = open.lineEnd + 1;
 						const closePos = fences[closeIdx].pos;
-						// Content ends at the line before the closing fence
-						const contentEnd = closePos > 0 && text[closePos - 1] === '\n'
-							? closePos - 1
-							: closePos;
+						const contentEnd = closePos > 0 && text[closePos - 1] === '\n' ? closePos - 1 : closePos;
 
 						if (contentEnd > contentStart) {
 							const content = text.slice(contentStart, contentEnd);
@@ -257,8 +273,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 						}
 						i = closeIdx + 1;
 					} else {
-						// Unclosed block: content from open.lineEnd to end of parsed range or document
-						// We'll handle partial blocks: use whatever content is available after the opening fence
+						// Unclosed block
 						const contentStart = open.lineEnd + 1;
 						const contentEnd = text.length;
 						if (contentEnd > contentStart) {
@@ -275,18 +290,19 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					}
 				}
 
+				this.allBlocksCache = blocks;
 				return blocks;
 			}
 
 			/**
-			 * Updates all the widgets by traversing the syntax tree.
+			 * 遍历语法树，构建/更新装饰。
 			 *
 			 * @param view
 			 * @param options
 			 */
-			async updateWidgets(view: EditorView, options: { fullScan?: boolean; selectionOnly?: boolean; changedRange?: { from: number; to: number } } = {}): Promise<void> {
-				const { fullScan = false, selectionOnly = false, changedRange } = options;
-				
+			async updateWidgets(view: EditorView, options: { selectionOnly?: boolean; changedRange?: { from: number; to: number } } = {}): Promise<void> {
+				const { selectionOnly = false, changedRange } = options;
+
 				let lang = '';
 				let state: SyntaxNode[] = [];
 				const decorationUpdates: DecorationUpdate[] = [];
@@ -305,7 +321,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							const content = Cm6_Util.getContent(view.state, node.from, node.to);
 
 							if (content.startsWith('{') && plugin.settings.inlineHighlighting) {
-								const match = content.match(SHIKI_INLINE_REGEX); // format: `{lang} code`
+								const match = SHIKI_INLINE_REGEX.exec(content); // format: `{lang} code`
 								if (match) {
 									const hasSelectionOverlap = Cm6_Util.checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
 
@@ -321,7 +337,6 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 								}
 							} else {
 								// we don't want to highlight normal inline code blocks, thus we remove any of our decorations
-								// we could check if we even have any decorations at this node, but it's not necessary
 								this.removeDecoration(node.from, node.to);
 							}
 							return;
@@ -347,7 +362,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							if (state.length > 0 && lang !== '') {
 								const start = state[0].from;
 								const end = state[state.length - 1].to;
-								
+
 								const content = Cm6_Util.getContent(view.state, start, end);
 
 								decorationUpdates.push({
@@ -376,10 +391,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					},
 				});
 
-				// **Fix for Problem 1**: Handle partial/incomplete code blocks.
-				// If we have accumulated state nodes but never encountered HyperMD-codeblock-end,
-				// it means the closing fence is outside the parsed syntax tree range (common for
-				// very long code blocks where only the top is visible). Process whatever we have.
+				// Handle partial/incomplete code blocks: 语法树只解析到视口附近时，
+				// 累积的 state 可能没有遇到 codeblock-end，用已有内容触发渲染。
 				if (state.length > 0 && lang !== '') {
 					const start = state[0].from;
 					const end = state[state.length - 1].to;
@@ -397,32 +410,34 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					state = [];
 				}
 
-				// Process updates concurrently for better performance
-				const operations = await Promise.all(decorationUpdates.map(async (node) => {
-					try {
-						if (node.type === DecorationUpdateType.Remove) {
-							return { type: 'remove', from: node.from, to: node.to } as const;
-						} else if (node.type === DecorationUpdateType.Insert) {
-							const decorations = await this.buildDecorations(node.hideTo ?? node.from, node.to, node.lang, node.content);
-							if (decorations === null) {
-								// Block already rendered, skip
-								return { type: 'skip' } as const;
+				// 并发处理各块的装饰构建（命中缓存时 O(1) 重建）
+				const operations = await Promise.all(
+					decorationUpdates.map(async node => {
+						try {
+							if (node.type === DecorationUpdateType.Remove) {
+								return { type: 'remove', from: node.from, to: node.to } as const;
+							} else if (node.type === DecorationUpdateType.Insert) {
+								const decorations = await this.buildDecorations(node.hideTo ?? node.from, node.to, node.lang, node.content);
+								if (decorations === null) {
+									// Block already rendered, skip
+									return { type: 'skip' } as const;
+								}
+								return {
+									type: 'insert',
+									from: node.from,
+									to: node.to,
+									decorations,
+									hideLang: node.hideLang,
+									hideTo: node.hideTo,
+								} as const;
 							}
-							return { 
-								type: 'insert', 
-								from: node.from, 
-								to: node.to, 
-								decorations,
-								hideLang: node.hideLang,
-								hideTo: node.hideTo
-							} as const;
+							return null;
+						} catch (e) {
+							console.error(e);
+							return null;
 						}
-						return null;
-					} catch (e) {
-						console.error(e);
-						return null;
-					}
-				}));
+					}),
+				);
 
 				// Apply updates synchronously
 				let hasChanges = false;
@@ -435,7 +450,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					} else if (op.type === 'insert') {
 						this.removeDecoration(op.from, op.to);
 						const decorations = op.decorations;
-						
+
 						if (op.hideLang && op.hideTo) {
 							decorations.unshift(Decoration.replace({}).range(op.from, op.hideTo));
 						}
@@ -448,8 +463,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					this.view.dispatch(this.view.state.update({}));
 				}
 
-				// **Fix for Problem 2**: Schedule pre-rendering of off-screen code blocks
-				// Only trigger after visible rendering is done and not during rapid edits
+				// 编辑时（changedRange）不调度预渲染，避免抢占输入响应；
+				// 其余情况（首次 / 视口变化）调度屏幕外块的预渲染。
 				if (!selectionOnly && !changedRange) {
 					this.schedulePreRender(view);
 				}
@@ -460,7 +475,6 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * Uses requestIdleCallback to only run when the browser is genuinely idle.
 			 */
 			private schedulePreRender(view: EditorView): void {
-				// Cancel any pending pre-render
 				if (this.preRenderTimer !== null) {
 					if (typeof cancelIdleCallback === 'function') {
 						cancelIdleCallback(this.preRenderTimer);
@@ -474,12 +488,14 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					this.preRenderAbortController = null;
 				}
 
-				// Use requestIdleCallback if available, otherwise fall back to setTimeout
 				if (typeof requestIdleCallback === 'function') {
-					this.preRenderTimer = requestIdleCallback(() => {
-						this.preRenderTimer = null;
-						void this.preRenderOffscreenBlocks(view);
-					}, { timeout: 2000 });
+					this.preRenderTimer = requestIdleCallback(
+						() => {
+							this.preRenderTimer = null;
+							void this.preRenderOffscreenBlocks(view);
+						},
+						{ timeout: 2000 },
+					);
 				} else {
 					this.preRenderTimer = window.setTimeout(() => {
 						this.preRenderTimer = null;
@@ -490,7 +506,6 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 
 			/**
 			 * Wait for the next idle period or setTimeout fallback.
-			 * Yields control to the browser so user interactions are not blocked.
 			 */
 			private yieldToMain(): Promise<void> {
 				return new Promise(resolve => {
@@ -503,53 +518,54 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Pre-render code blocks that are outside the current viewport.
-			 * Tokenizes one block at a time, yielding to the main thread after each
-			 * to prevent Shiki's synchronous codeToTokens() from causing frame drops.
+			 * 预渲染视口外的代码块，让用户滑过去时已经渲染好（实现“滑动即就绪”）。
+			 *
+			 * 策略：
+			 * - 只预渲染视口前后 PRE_RENDER_MARGIN 范围内的块（快速滚动可达区域）
+			 * - 按距视口中心由近到远排序，有限的空闲时间优先服务“下一步会看到的块”
+			 * - 逐块 tokenize 入共享缓存，块间让出主线程避免掉帧
+			 * - 已缓存 / 已渲染 / 视口内的块跳过
 			 */
 			private async preRenderOffscreenBlocks(view: EditorView): Promise<void> {
 				const abortController = new AbortController();
 				this.preRenderAbortController = abortController;
 
 				try {
-					// Get visible range from viewport
 					const viewport = view.viewport;
-
-					// Collect all code blocks from the full document
 					const allBlocks = this.collectAllCodeBlocks(view);
 
-					// Filter to only blocks not already in cache and not in viewport
-					const offscreenBlocks = allBlocks.filter(block => {
-						const contentHash = this.hashContent(block.lang, block.content);
-						const posKey = `${block.from}-${block.to}`;
-						// Skip blocks already rendered or cached
-						if (this.renderedBlocks.get(posKey) === contentHash) return false;
-						if (blockCache.has(contentHash)) return false;
-						// Skip blocks in viewport (they were already handled by updateWidgets)
-						if (block.from <= viewport.to && block.to >= viewport.from) return false;
-						return true;
-					});
+					// 计算每个块的 hash（每块只算一次），过滤出需要预渲染的候选块
+					const candidates = allBlocks
+						.map(block => ({ block, hash: this.hashContent(block.lang, block.content) }))
+						.filter(({ block, hash }) => {
+							const posKey = `${block.from}-${block.to}`;
+							// 已渲染 / 已缓存 → 跳过
+							if (this.renderedBlocks.get(posKey) === hash) return false;
+							if (blockCache.has(hash)) return false;
+							// 视口内 → 已由 updateWidgets 处理，跳过
+							if (block.from <= viewport.to && block.to >= viewport.from) return false;
+							// 超出预渲染覆盖范围 → 跳过，等用户滚近了再渲染
+							if (block.to < viewport.from - PRE_RENDER_MARGIN) return false;
+							if (block.from > viewport.to + PRE_RENDER_MARGIN) return false;
+							return true;
+						});
 
-					if (offscreenBlocks.length === 0) return;
+					if (candidates.length === 0) return;
 
-					// Sort by proximity to viewport (closer blocks first)
+					// 按距视口中心由近到远排序
 					const viewportCenter = (viewport.from + viewport.to) / 2;
-					offscreenBlocks.sort((a, b) => {
-						const distA = Math.min(Math.abs(a.from - viewportCenter), Math.abs(a.to - viewportCenter));
-						const distB = Math.min(Math.abs(b.from - viewportCenter), Math.abs(b.to - viewportCenter));
+					candidates.sort((a, b) => {
+						const distA = Math.min(Math.abs(a.block.from - viewportCenter), Math.abs(a.block.to - viewportCenter));
+						const distB = Math.min(Math.abs(b.block.from - viewportCenter), Math.abs(b.block.to - viewportCenter));
 						return distA - distB;
 					});
 
-					console.debug(`Shiki: Pre-rendering ${offscreenBlocks.length} off-screen code blocks`);
+					console.debug(`Shiki: Pre-rendering ${candidates.length} off-screen code blocks`);
 
-					// Process ONE block at a time, yielding to main thread after each.
-					// This is critical because codeToTokens() is synchronous and CPU-intensive.
-					// Without yielding, tokenizing multiple blocks back-to-back would freeze the UI.
-					for (let i = 0; i < offscreenBlocks.length; i++) {
+					for (let i = 0; i < candidates.length; i++) {
 						if (abortController.signal.aborted) return;
 
-						const block = offscreenBlocks[i];
-						const contentHash = this.hashContent(block.lang, block.content);
+						const { block, hash: contentHash } = candidates[i];
 
 						// Double-check cache hasn't been filled by another path
 						if (blockCache.has(contentHash)) continue;
@@ -559,37 +575,33 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							if (!highlight || abortController.signal.aborted) continue;
 
 							const tokens = highlight.tokens.flat(1);
-							const decorations: Range<Decoration>[] = [];
-							// Use 0-based positions for cache (will be rebased when applied)
-							const offset = 0;
+							const cachedTokens: CachedToken[] = [];
 							for (let j = 0; j < tokens.length; j++) {
 								const token = tokens[j];
 								const nextToken: ThemedToken | undefined = tokens[j + 1];
 								const tokenStyle = plugin.highlighter.getTokenStyle(token);
-								decorations.push(
-									Decoration.mark({
-										attributes: {
-											style: tokenStyle.style,
-											class: tokenStyle.classes.join(' '),
-										},
-									}).range(offset + token.offset, nextToken ? offset + nextToken.offset : offset + token.offset + token.content.length),
-								);
+								// 相对块起始的位置，应用时按 from 重建
+								const offset = token.offset;
+								const length = nextToken ? nextToken.offset - token.offset : token.content.length;
+								cachedTokens.push({
+									offset,
+									length,
+									style: tokenStyle.style,
+									classes: tokenStyle.classes.join(' '),
+								});
 							}
 
-							// Store in cache with position-independent keys
 							if (blockCache.size >= CACHE_LIMIT) {
 								const firstKey = blockCache.keys().next().value;
 								if (firstKey) blockCache.delete(firstKey);
 							}
-							blockCache.set(contentHash, { contentHash, decorations: decorations.slice() });
+							blockCache.set(contentHash, { contentHash, tokens: cachedTokens });
 						} catch {
 							// Silently skip failed pre-renders
 						}
 
-						// **Key optimization**: Yield to main thread after EACH block.
-						// codeToTokens() is sync CPU work; without yielding here, the browser
-						// can't process user input or repaint between blocks.
-						if (i + 1 < offscreenBlocks.length) {
+						// 每块后让出主线程：codeToTokens 是同步 CPU 密集，不让出会掉帧
+						if (i + 1 < candidates.length) {
 							await this.yieldToMain();
 						}
 					}
@@ -604,33 +616,19 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 
 			/**
 			 * Removes all decorations at a given node.
-			 *
-			 * @param from
-			 * @param to
 			 */
 			removeDecoration(from: number, to: number): void {
 				this.decorations = this.decorations.update({
 					filterFrom: from,
 					filterTo: to,
-					filter: (_from3, _to3, _decoration) => {
-						return false;
-					},
+					filter: () => false,
 				});
 			}
 
 			/**
-			 * Adds a widget at a given node if it does not exist yet.
-			 *
-			 * @param from
-			 * @param to
-			 * @param newDecorations
+			 * Adds decorations at a given node. 调用方已先 removeDecoration，故无需重复存在性检查。
 			 */
-			addDecoration(from: number, to: number, newDecorations: Range<Decoration>[]): void {
-				// check if the decoration already exists and only add it if it does not exist
-				if (Cm6_Util.existsDecorationBetween(this.decorations, from, to)) {
-					return;
-				}
-
+			addDecoration(_from: number, _to: number, newDecorations: Range<Decoration>[]): void {
 				if (newDecorations.length === 0) {
 					return;
 				}
@@ -641,13 +639,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Builds mark decorations for a given range, language and content.
-			 * Uses cache to avoid re-tokenizing unchanged content.
-			 *
-			 * @param from
-			 * @param to
-			 * @param language
-			 * @param content
+			 * 构建块的装饰。命中缓存时用相对 token 信息 O(n) 重建带绝对位置的 decorations，
+			 * 避免重复 tokenize（tokenize 是性能瓶颈，重建 Range 是轻量操作）。
 			 */
 			async buildDecorations(from: number, to: number, language: string, content: string): Promise<Range<Decoration>[] | null> {
 				if (language === '') {
@@ -656,24 +649,21 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 
 				const contentHash = this.hashContent(language, content);
 				const posKey = `${from}-${to}`;
-				
-				// Check if this exact block (same position, same content) was already rendered
+
+				// 同位置同内容已渲染 → 跳过
 				if (this.renderedBlocks.get(posKey) === contentHash) {
-					return null; // Signal to skip this block
+					return null;
 				}
 
-				// Check cache for this content
+				// 命中共享缓存：用相对 token 信息快速重建（无 tokenize）
 				const cached = blockCache.get(contentHash);
 				if (cached) {
-					// Rebuild decorations with correct positions from cached tokens
 					this.renderedBlocks.set(posKey, contentHash);
-					// Clone and adjust positions
-					return cached.decorations.map(d => {
-						const spec = (d as unknown as { value: { spec: { attributes: { style: string; class: string } } } }).value.spec;
-						return Decoration.mark({
-							attributes: spec.attributes,
-						}).range(from + (d.from - cached.decorations[0].from), from + (d.to - cached.decorations[0].from));
-					});
+					return cached.tokens.map(t =>
+						Decoration.mark({
+							attributes: { style: t.style, class: t.classes },
+						}).range(from + t.offset, from + t.offset + t.length),
+					);
 				}
 
 				const highlight = await plugin.highlighter.getHighlightTokens(content, language.toLowerCase());
@@ -683,31 +673,36 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				}
 
 				const tokens = highlight.tokens.flat(1);
-
+				const cachedTokens: CachedToken[] = [];
 				const decorations: Range<Decoration>[] = [];
 
 				for (let i = 0; i < tokens.length; i++) {
 					const token = tokens[i];
 					const nextToken: ThemedToken | undefined = tokens[i + 1];
-
 					const tokenStyle = plugin.highlighter.getTokenStyle(token);
 
+					const offset = token.offset;
+					const length = nextToken ? nextToken.offset - token.offset : token.content.length;
+
+					cachedTokens.push({
+						offset,
+						length,
+						style: tokenStyle.style,
+						classes: tokenStyle.classes.join(' '),
+					});
 					decorations.push(
 						Decoration.mark({
-							attributes: {
-								style: tokenStyle.style,
-								class: tokenStyle.classes.join(' '),
-							},
-						}).range(from + token.offset, nextToken ? from + nextToken.offset : to),
+							attributes: { style: tokenStyle.style, class: tokenStyle.classes.join(' ') },
+						}).range(from + offset, from + offset + length),
 					);
 				}
 
-				// Cache the result
+				// 缓存相对 token 信息（与位置无关，可跨视图 / 跨位置复用）
 				if (blockCache.size >= CACHE_LIMIT) {
 					const firstKey = blockCache.keys().next().value;
 					if (firstKey) blockCache.delete(firstKey);
 				}
-				blockCache.set(contentHash, { contentHash, decorations: decorations.slice() });
+				blockCache.set(contentHash, { contentHash, tokens: cachedTokens });
 				this.renderedBlocks.set(posKey, contentHash);
 
 				return decorations;
@@ -717,6 +712,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			 * Triggered by codemirror when the view plugin is destroyed.
 			 */
 			destroy(): void {
+				activeViews.delete(this);
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
@@ -731,6 +727,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					this.preRenderAbortController.abort();
 				}
 				this.renderedBlocks.clear();
+				this.allBlocksCache = null;
 				this.decorations = Decoration.none;
 			}
 		},

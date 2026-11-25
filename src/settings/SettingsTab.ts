@@ -116,6 +116,7 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				button.setButtonText('Add Language Rule').onClick(() => {
 					const modal = new StringSelectModal(this.plugin, this.plugin.highlighter.supportedLanguages, language => {
 						this.plugin.settings.disabledLanguages.push(language);
+						this.plugin.highlighter.invalidateLanguageCache();
 						void this.plugin.saveSettings();
 						this.display();
 					});
@@ -130,6 +131,7 @@ export class ShikiSettingsTab extends PluginSettingTab {
 					.setWarning()
 					.onClick(() => {
 						this.plugin.settings.disabledLanguages = this.plugin.settings.disabledLanguages.filter(x => x !== language);
+						this.plugin.highlighter.invalidateLanguageCache();
 						void this.plugin.saveSettings();
 						this.display();
 					});

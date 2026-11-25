@@ -7,6 +7,8 @@ import {
 	type ThemedToken,
 	type TokensResult,
 	type Highlighter,
+	type ThemeRegistration,
+	type BuiltinTheme,
 } from 'shiki';
 import { ObsidianTheme } from 'src/themes/ObsidianTheme';
 import { normalizePath, Notice } from 'obsidian';
@@ -37,6 +39,12 @@ export class CodeHighlighter {
 	// 缓存主题标识符，避免重复查询
 	private cachedThemeIdentifier: string | null = null;
 
+	// 缓存安全语言集合，避免每次 filter + includes 线性查找
+	private safeLanguageSet: Set<string> | null = null;
+
+	// 已加载语言集合，避免每次 getLoadedLanguages().includes 线性查找
+	private loadedLangSet = new Set<string>();
+
 	// Promise-based readiness: resolves when shiki is ready
 	private readyPromise: Promise<void>;
 	private readyResolve!: () => void;
@@ -64,6 +72,8 @@ export class CodeHighlighter {
 		await this.loadShiki();
 
 		this.supportedLanguages = [...Object.keys(bundledLanguages), ...LANGUAGE_SPECIAL, ...this.customLanguages.map(i => i.name)];
+		// supportedLanguages 重建后失效安全语言缓存
+		this.safeLanguageSet = null;
 	}
 
 	async unload(): Promise<void> {
@@ -71,6 +81,8 @@ export class CodeHighlighter {
 			this.shiki.dispose();
 			this.shiki = null;
 		}
+		this.safeLanguageSet = null;
+		this.loadedLangSet.clear();
 	}
 
 	async loadCustomLanguages(): Promise<void> {
@@ -146,13 +158,13 @@ export class CodeHighlighter {
 
 		// 不等待初始化完成，立即返回
 		// 初始化在后台进行
-		this.initializeShikiInBackground(theme);
+		void this.initializeShikiInBackground(theme);
 	}
 
 	/**
 	 * 在后台初始化 Shiki，不阻塞插件加载
 	 */
-	private async initializeShikiInBackground(theme: any): Promise<void> {
+	private async initializeShikiInBackground(theme: ThemeRegistration | BuiltinTheme): Promise<void> {
 		try {
 			console.debug('Shiki: Starting background initialization...');
 			const startTime = performance.now();
@@ -177,48 +189,40 @@ export class CodeHighlighter {
 	}
 
 	/**
+	 * 带缓存的安全语言集合，用于 O(1) 查找。
+	 * supportedLanguages / disabledLanguages 变化时通过 load/unload 失效。
+	 */
+	private getSafeLanguageSet(): Set<string> {
+		this.safeLanguageSet ??= new Set(this.obsidianSafeLanguageNames());
+		return this.safeLanguageSet;
+	}
+
+	/**
+	 * 失效安全语言集合缓存（disabledLanguages 变化时调用）。
+	 */
+	invalidateLanguageCache(): void {
+		this.safeLanguageSet = null;
+	}
+
+	/**
 	 * Get base language names without case variations
 	 */
 	getBaseLanguageNames(): string[] {
-		const baseLanguages = this.supportedLanguages.filter(lang => !LANGUAGE_BLACKLIST.has(lang) && !this.plugin.loadedSettings.disabledLanguages.includes(lang));
+		const baseLanguages = this.supportedLanguages.filter(
+			lang => !LANGUAGE_BLACKLIST.has(lang) && !this.plugin.loadedSettings.disabledLanguages.includes(lang),
+		);
 
 		// Return only lowercase versions to avoid duplicates
 		return [...new Set(baseLanguages.map(lang => lang.toLowerCase()))];
 	}
 
-	/**
-	 * Highlights code using Shiki and returns HTML string.
-	 */
-	async highlightToHtml(code: string, language: string): Promise<string> {
-		if (!this.obsidianSafeLanguageNames().includes(language)) {
-			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
-		}
-
-		if (!this.shiki) {
-			return `<pre><code>${this.escapeHtml(code)}</code></pre>`;
-		}
-
-		// load bundled language when needed
-		if (!this.shiki.getLoadedLanguages().includes(language)) {
-			await this.shiki.loadLanguage(language as BundledLanguage);
-		}
-
-		const theme = await this.obsidianTheme.getThemeIdentifier();
-		return this.shiki.codeToHtml(code, {
-			lang: language as BundledLanguage,
-			theme,
-		});
-	}
-
 	async getHighlightTokens(code: string, lang: string): Promise<TokensResult | undefined> {
-		if (!this.obsidianSafeLanguageNames().includes(lang)) {
+		if (!this.getSafeLanguageSet().has(lang)) {
 			return undefined;
 		}
 
 		// 使用缓存的主题标识符，避免重复查询
-		if (!this.cachedThemeIdentifier) {
-			this.cachedThemeIdentifier = await this.obsidianTheme.getThemeIdentifier();
-		}
+		this.cachedThemeIdentifier ??= await this.obsidianTheme.getThemeIdentifier();
 		const theme = this.cachedThemeIdentifier;
 
 		if (!this.shiki) {
@@ -230,6 +234,10 @@ export class CodeHighlighter {
 					themes: [themeObj],
 					langs: this.customLanguages,
 				});
+				// 同步已加载语言到集合
+				for (const loaded of this.shiki.getLoadedLanguages()) {
+					this.loadedLangSet.add(loaded);
+				}
 			} catch (e) {
 				console.error('Shiki: Failed to initialize:', e);
 				return undefined;
@@ -240,29 +248,15 @@ export class CodeHighlighter {
 			return undefined;
 		}
 
-		// load bundled language when needed
-		if (!this.shiki.getLoadedLanguages().includes(lang)) {
+		// load bundled language when needed（用 Set O(1) 查找）
+		if (!this.loadedLangSet.has(lang)) {
 			await this.shiki.loadLanguage(lang as BundledLanguage);
+			this.loadedLangSet.add(lang);
 		}
 
 		return this.shiki.codeToTokens(code, {
 			lang: lang as BundledLanguage,
 			theme,
-		});
-	}
-
-	renderTokens(tokens: ThemedToken[], parent: HTMLElement): void {
-		for (const token of tokens) {
-			this.tokenToSpan(token, parent);
-		}
-	}
-
-	tokenToSpan(token: ThemedToken, parent: HTMLElement): void {
-		const tokenStyle = this.getTokenStyle(token);
-		parent.createSpan({
-			text: token.content,
-			cls: tokenStyle.classes.join(' '),
-			attr: { style: tokenStyle.style },
 		});
 	}
 
@@ -284,14 +278,5 @@ export class CodeHighlighter {
 	 */
 	clearThemeCache(): void {
 		this.cachedThemeIdentifier = null;
-	}
-
-	/**
-	 * Escape HTML to prevent XSS attacks.
-	 */
-	private escapeHtml(text: string): string {
-		const div = document.createElement('div');
-		div.textContent = text;
-		return div.innerHTML;
 	}
 }
