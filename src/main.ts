@@ -9,6 +9,9 @@ export default class ShikiPlugin extends Plugin {
 	settings!: Settings;
 	loadedSettings!: Settings;
 	updateCm6Plugin!: (opts?: { forceFull?: boolean }) => Promise<void>;
+	private reloadPromise: Promise<void> | null = null;
+	private reloadRequested = false;
+	private unloaded = false;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -29,11 +32,29 @@ export default class ShikiPlugin extends Plugin {
 	}
 
 	async reloadHighlighter(): Promise<void> {
-		await this.highlighter.unload();
-		this.loadedSettings = structuredClone(this.settings);
-		await this.highlighter.load();
-		// 主题/语言可能变化，强制全量重建装饰
-		await this.updateCm6Plugin({ forceFull: true });
+		if (this.unloaded) return;
+		this.reloadRequested = true;
+		if (this.reloadPromise) return this.reloadPromise;
+		this.reloadPromise = this.runReloads();
+		try {
+			await this.reloadPromise;
+		} finally {
+			this.reloadPromise = null;
+		}
+	}
+
+	private async runReloads(): Promise<void> {
+		while (this.reloadRequested && !this.unloaded) {
+			this.reloadRequested = false;
+			await this.highlighter.unload();
+			if (this.unloaded) return;
+			this.loadedSettings = structuredClone(this.settings);
+			await this.highlighter.load();
+			await this.highlighter.waitUntilReady();
+			if (this.unloaded) return;
+			// Keep existing colors until the latest engine is ready.
+			if (!this.reloadRequested) await this.updateCm6Plugin({ forceFull: true });
+		}
 	}
 
 	registerCodeBlockProcessors(): void {
@@ -53,6 +74,8 @@ export default class ShikiPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.unloaded = true;
+		this.reloadRequested = false;
 		void this.highlighter.unload();
 	}
 

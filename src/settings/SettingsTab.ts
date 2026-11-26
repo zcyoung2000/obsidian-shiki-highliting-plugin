@@ -28,8 +28,11 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				.setButtonText('Reload Highlighter')
 				.onClick(async () => {
 					button.setDisabled(true);
-					await this.plugin.reloadHighlighter();
-					button.setDisabled(false);
+					try {
+						await this.plugin.reloadHighlighter();
+					} finally {
+						button.setDisabled(false);
+					}
 				});
 		});
 
@@ -43,11 +46,7 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				dropdown.setValue(this.plugin.settings.darkTheme).onChange(async value => {
 					this.plugin.settings.darkTheme = value;
 					await this.plugin.saveSettings();
-					// 清除主题缓存并重新渲染
-					this.plugin.highlighter.clearThemeCache();
-					if (this.plugin.updateCm6Plugin) {
-						await this.plugin.updateCm6Plugin();
-					}
+					await this.plugin.reloadHighlighter();
 				});
 			});
 
@@ -59,11 +58,7 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				dropdown.setValue(this.plugin.settings.lightTheme).onChange(async value => {
 					this.plugin.settings.lightTheme = value;
 					await this.plugin.saveSettings();
-					// 清除主题缓存并重新渲染
-					this.plugin.highlighter.clearThemeCache();
-					if (this.plugin.updateCm6Plugin) {
-						await this.plugin.updateCm6Plugin();
-					}
+					await this.plugin.reloadHighlighter();
 				});
 			});
 
@@ -116,7 +111,6 @@ export class ShikiSettingsTab extends PluginSettingTab {
 				button.setButtonText('Add Language Rule').onClick(() => {
 					const modal = new StringSelectModal(this.plugin, this.plugin.highlighter.supportedLanguages, language => {
 						this.plugin.settings.disabledLanguages.push(language);
-						this.plugin.highlighter.invalidateLanguageCache();
 						void this.plugin.saveSettings();
 						this.display();
 					});
@@ -131,7 +125,6 @@ export class ShikiSettingsTab extends PluginSettingTab {
 					.setWarning()
 					.onClick(() => {
 						this.plugin.settings.disabledLanguages = this.plugin.settings.disabledLanguages.filter(x => x !== language);
-						this.plugin.highlighter.invalidateLanguageCache();
 						void this.plugin.saveSettings();
 						this.display();
 					});

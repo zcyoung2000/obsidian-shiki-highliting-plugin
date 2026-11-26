@@ -1,0 +1,35 @@
+# Editor performance and rendering validation
+
+This change preserves existing code colors while replacement highlights are computed. Warm code blocks apply cached styles synchronously during CodeMirror's viewport update. Cold multiline blocks yield between 16-line batches and publish completed visible batches without waiting for the entire block.
+
+## Changes
+
+- Reuse the native syntax-tree index while scrolling; tokenize only blocks intersecting the viewport. Selection changes examine the previous and current selections for inline marker visibility.
+- Preserve full fenced-block context when the native parser stops before the closing fence. Nearby idle warm-up recognizes matching backtick/tilde fence lengths and excludes following prose.
+- Keep relative token metadata in an LRU shared by split views, bounded by 200 blocks, 120,000 tokens, and 2,000,000 code characters. Validate cached source content before reuse.
+- Cancel background warm-up when foreground work starts. Cancel visible work on document changes, forced refresh, and destruction. Reject stale document/theme results and avoid duplicate visible work during repeated scrolling.
+- Initialize one engine per load, deduplicate concurrent language loads, load custom languages/themes normally, and serialize reloads so the latest settings win.
+- Preserve grammar state, offsets, and CRLF boundaries across batches. Do not shorten long lines or reduce Shiki's grammar time budget.
+
+## Automated checks
+
+`bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 22 tests. `bun run build` produces the release `main.js`.
+
+Regression coverage includes synchronous warm-cache application, viewport-only tokenization, syntax-index reuse, incremental visible colors, repeated scrolls while a highlight is pending, stale document results, destroyed views, removed code syntax, inline marker selection behavior, four-backtick fences, far jumps into partially parsed blocks, retained colors during refresh, queued settings changes, and unloading during reload.
+
+Real Shiki comparisons check token content, offsets, colors, and font styles against whole-block highlighting for JavaScript, multiline comments, Python multiline strings, HTML with embedded scripts, template literals, and CRLF documents. Cancellation and incremental batch delivery are also tested.
+
+## Obsidian runtime smoke test
+
+Validation used an isolated, temporary plugin and in-memory editors with Obsidian's native HyperMD language and CodeMirror modules. Personal notes and the installed Shiki plugin were not replaced. The temporary plugin and editors were removed afterwards.
+
+- An 80-block synthetic document retained code colors at all 10 tested scroll/jump destinations, including repeated visits and distant blocks.
+- A warmed block returned decorations synchronously, before awaiting a promise.
+- A 1,000-line JavaScript sample produced the same token content, offsets, colors, and styles as whole-block highlighting.
+- For the final semantic comparison only, Shiki's wall-clock grammar timeout was disabled in both paths to eliminate OS scheduling noise. Production retains Shiki's default timeout. Earlier comparisons with the default timeout also passed, but became inconsistent under background load; those timings are not used as performance acceptance criteria.
+
+Runtime timings varied substantially with other processes and background-window scheduling. These checks establish rendering behavior and grammar consistency; they do not establish a universal frame-rate guarantee. Individual very long lines and first-time language loading can still take time. Native syntax highlighting and previously installed colors remain available while Shiki computes replacements.
+
+## Delivery
+
+Install the built `main.js` together with this repository's `manifest.json` and `styles.css` in the vault's `.obsidian/plugins/shiki-highlighter` directory, then reload the plugin. Preserve `data.json` to keep existing settings. A release build bundles its languages and themes; this change does not reduce bundle size or add reading-view rendering features.

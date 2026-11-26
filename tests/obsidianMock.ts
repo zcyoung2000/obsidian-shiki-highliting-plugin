@@ -1,9 +1,34 @@
 import { mock } from 'bun:test';
-import Moment from 'moment';
+import { StateField } from '@codemirror/state';
 
 mock.module('obsidian', () => ({
-	setIcon(iconEl: HTMLElement, iconName: string): void {
-		// do nothing
+	Plugin: class {},
+	Setting: class {},
+	Platform: { isDesktopApp: true },
+	PluginSettingTab: class {},
+	FuzzySuggestModal: class {},
+	editorLivePreviewField: StateField.define({ create: () => true, update: value => value }),
+	normalizePath: (path: string) => path.replace(/\\/g, '/'),
+	Notice: class {
+		constructor(public message: string) {}
 	},
-	moment: Moment,
+}));
+
+const trees = new WeakMap<object, { nodes: unknown; tree: unknown }>();
+mock.module('@codemirror/language', () => ({
+	syntaxTree: (state: any) => {
+		const existing = trees.get(state.doc);
+		if (existing && existing.nodes === state.syntaxNodes) return existing.tree;
+		const tree = {
+			length: state.doc.length,
+			iterate: ({ from = 0, to = Infinity, enter }: any) => {
+				state.syntaxTreeVisits = (state.syntaxTreeVisits ?? 0) + 1;
+				for (const node of state.syntaxNodes ?? []) {
+					if (node.from <= to && node.to >= from) enter({ node });
+				}
+			},
+		};
+		trees.set(state.doc, { nodes: state.syntaxNodes, tree });
+		return tree;
+	},
 }));

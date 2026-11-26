@@ -9,6 +9,7 @@ import {
 	type Highlighter,
 	type ThemeRegistration,
 	type BuiltinTheme,
+	type GrammarState,
 } from 'shiki';
 import { ObsidianTheme } from 'src/themes/ObsidianTheme';
 import { normalizePath, Notice } from 'obsidian';
@@ -17,8 +18,9 @@ interface CustomTheme {
 	name: string;
 	displayName: string;
 	type: string;
-	colors?: Record<string, unknown>[];
-	tokenColors?: Record<string, unknown>[];
+	colors?: Record<string, string>;
+	settings?: ThemeRegistration['settings'];
+	tokenColors?: ThemeRegistration['settings'];
 }
 
 // some languages break obsidian's `registerMarkdownCodeBlockProcessor`, so we blacklist them
@@ -40,22 +42,18 @@ export class CodeHighlighter {
 	private cachedThemeIdentifier: string | null = null;
 
 	// 缓存安全语言集合，避免每次 filter + includes 线性查找
-	private safeLanguageSet: Set<string> | null = null;
+	private safeLanguageSet: Map<string, string> | null = null;
 
 	// 已加载语言集合，避免每次 getLoadedLanguages().includes 线性查找
 	private loadedLangSet = new Set<string>();
-
-	// Promise-based readiness: resolves when shiki is ready
-	private readyPromise: Promise<void>;
-	private readyResolve!: () => void;
+	private languageLoadPromises = new Map<string, Promise<void>>();
+	private initializationGeneration = 0;
+	private initializationPromise: Promise<void> = Promise.resolve();
 
 	constructor(plugin: ShikiPlugin) {
 		this.plugin = plugin;
 		this.obsidianTheme = new ObsidianTheme(this.plugin);
 		this.shiki = null;
-		this.readyPromise = new Promise<void>(resolve => {
-			this.readyResolve = resolve;
-		});
 	}
 
 	/**
@@ -63,26 +61,32 @@ export class CodeHighlighter {
 	 * Much more efficient than polling `shiki` in a loop.
 	 */
 	waitUntilReady(): Promise<void> {
-		return this.readyPromise;
+		return this.initializationPromise;
 	}
 
 	async load(): Promise<void> {
+		const generation = ++this.initializationGeneration;
 		await this.loadCustomThemes();
+		if (generation !== this.initializationGeneration) return;
 		await this.loadCustomLanguages();
-		await this.loadShiki();
-
+		if (generation !== this.initializationGeneration) return;
 		this.supportedLanguages = [...Object.keys(bundledLanguages), ...LANGUAGE_SPECIAL, ...this.customLanguages.map(i => i.name)];
 		// supportedLanguages 重建后失效安全语言缓存
 		this.safeLanguageSet = null;
+		await this.loadShiki();
 	}
 
 	async unload(): Promise<void> {
+		this.initializationGeneration++;
 		if (this.shiki) {
 			this.shiki.dispose();
 			this.shiki = null;
 		}
 		this.safeLanguageSet = null;
 		this.loadedLangSet.clear();
+		this.languageLoadPromises.clear();
+		this.initializationPromise = Promise.resolve();
+		this.clearThemeCache();
 	}
 
 	async loadCustomLanguages(): Promise<void> {
@@ -135,7 +139,7 @@ export class CodeHighlighter {
 			try {
 				const theme = JSON.parse(await this.plugin.app.vault.adapter.read(themeFile)) as CustomTheme;
 				// validate that theme file JSON can be parsed and contains colors at a minimum
-				if (!theme.colors && !theme.tokenColors) {
+				if (!theme.colors && !theme.tokenColors && !theme.settings) {
 					throw Error('Invalid JSON theme file.');
 				}
 				// what metadata is available in the theme file depends on how it was created
@@ -154,30 +158,37 @@ export class CodeHighlighter {
 	}
 
 	async loadShiki(): Promise<void> {
+		const generation = this.initializationGeneration;
 		const theme = await this.obsidianTheme.getTheme();
-
-		// 不等待初始化完成，立即返回
-		// 初始化在后台进行
-		void this.initializeShikiInBackground(theme);
+		if (generation !== this.initializationGeneration) return;
+		this.cachedThemeIdentifier = typeof theme === 'string' ? theme : theme.name!;
+		this.loadedLangSet.clear();
+		this.languageLoadPromises.clear();
+		this.initializationPromise = this.initializeShikiInBackground(theme, generation);
 	}
 
 	/**
 	 * 在后台初始化 Shiki，不阻塞插件加载
 	 */
-	private async initializeShikiInBackground(theme: ThemeRegistration | BuiltinTheme): Promise<void> {
+	private async initializeShikiInBackground(theme: ThemeRegistration | BuiltinTheme, generation: number): Promise<void> {
 		try {
 			console.debug('Shiki: Starting background initialization...');
 			const startTime = performance.now();
-			this.shiki = await createHighlighter({
+			const highlighter = await createHighlighter({
 				themes: [theme],
-				langs: [], // 先不加载语言，按需加载
+				langs: this.customLanguages,
 			});
+			if (generation !== this.initializationGeneration) {
+				highlighter.dispose();
+				return;
+			}
+			this.shiki = highlighter;
+			this.loadedLangSet = new Set(highlighter.getLoadedLanguages().map(lang => lang.toLowerCase()));
 			console.debug(`Shiki: Background initialization took ${(performance.now() - startTime).toFixed(0)}ms`);
-			this.readyResolve();
 		} catch (e) {
-			console.error('Shiki: Background initialization failed:', e);
-			// Resolve anyway so waiters don't hang forever
-			this.readyResolve();
+			if (generation === this.initializationGeneration) {
+				console.error('Shiki: Background initialization failed:', e);
+			}
 		}
 	}
 
@@ -192,8 +203,8 @@ export class CodeHighlighter {
 	 * 带缓存的安全语言集合，用于 O(1) 查找。
 	 * supportedLanguages / disabledLanguages 变化时通过 load/unload 失效。
 	 */
-	private getSafeLanguageSet(): Set<string> {
-		this.safeLanguageSet ??= new Set(this.obsidianSafeLanguageNames());
+	private getSafeLanguageSet(): Map<string, string> {
+		this.safeLanguageSet ??= new Map(this.obsidianSafeLanguageNames().map(lang => [lang.toLowerCase(), lang]));
 		return this.safeLanguageSet;
 	}
 
@@ -216,48 +227,102 @@ export class CodeHighlighter {
 		return [...new Set(baseLanguages.map(lang => lang.toLowerCase()))];
 	}
 
-	async getHighlightTokens(code: string, lang: string): Promise<TokensResult | undefined> {
-		if (!this.getSafeLanguageSet().has(lang)) {
+	getCustomTheme(themeName: string): ThemeRegistration | undefined {
+		const customTheme = this.customThemes?.find(theme => theme.name.toLowerCase() === themeName.toLowerCase());
+		if (!customTheme) return undefined;
+
+		return {
+			name: customTheme.name,
+			displayName: customTheme.displayName,
+			type: this.obsidianTheme.isDarkMode() ? 'dark' : 'light',
+			colors: customTheme.colors ?? {},
+			settings: customTheme.settings ?? customTheme.tokenColors ?? [],
+		};
+	}
+
+	canHighlight(lang: string): boolean {
+		return this.getSafeLanguageSet().has(lang.toLowerCase());
+	}
+
+	async getHighlightTokens(
+		code: string,
+		lang: string,
+		signal?: AbortSignal,
+		onProgress?: (tokens: ThemedToken[][], from: number, to: number) => void,
+	): Promise<TokensResult | undefined> {
+		if (signal?.aborted) return undefined;
+		const normalizedLang = lang.toLowerCase();
+		const canonicalLang = this.getSafeLanguageSet().get(normalizedLang);
+		if (!canonicalLang) {
 			return undefined;
 		}
 
-		// 使用缓存的主题标识符，避免重复查询
+		const generation = this.initializationGeneration;
+		await this.waitUntilReady();
+		if (!this.shiki || generation !== this.initializationGeneration || signal?.aborted) return undefined;
+
 		this.cachedThemeIdentifier ??= await this.obsidianTheme.getThemeIdentifier();
 		const theme = this.cachedThemeIdentifier;
 
-		if (!this.shiki) {
-			// 如果 shiki 还没有初始化，需要先初始化
-			console.warn('Shiki: Not initialized, initializing now...');
-			try {
-				const themeObj = await this.obsidianTheme.getTheme();
-				this.shiki = await createHighlighter({
-					themes: [themeObj],
-					langs: this.customLanguages,
+		const engine = this.shiki;
+		const languageKey = canonicalLang.toLowerCase();
+		if (!this.loadedLangSet.has(languageKey)) {
+			let loading = this.languageLoadPromises.get(languageKey);
+			if (!loading) {
+				const loadPromise = engine.loadLanguage(canonicalLang as BundledLanguage).then(() => {
+					if (this.shiki === engine) this.loadedLangSet.add(languageKey);
 				});
-				// 同步已加载语言到集合
-				for (const loaded of this.shiki.getLoadedLanguages()) {
-					this.loadedLangSet.add(loaded);
-				}
-			} catch (e) {
-				console.error('Shiki: Failed to initialize:', e);
-				return undefined;
+				loading = loadPromise.finally(() => {
+					if (this.languageLoadPromises.get(languageKey) === loading) {
+						this.languageLoadPromises.delete(languageKey);
+					}
+				});
+				this.languageLoadPromises.set(languageKey, loading);
+			}
+			await loading;
+		}
+
+		if (this.shiki !== engine || signal?.aborted) return undefined;
+		const options = {
+			lang: canonicalLang as BundledLanguage,
+			theme,
+		};
+
+		const lines = code.split('\n');
+		const batchLines = 16;
+		if (lines.length <= batchLines) {
+			return engine.codeToTokens(code, options);
+		}
+
+		const result: ThemedToken[][] = [];
+		let metadata: TokensResult | undefined;
+		let grammarState: GrammarState | undefined;
+		let lineOffset = 0;
+		for (let i = 0; i < lines.length; i += batchLines) {
+			if (this.shiki !== engine || signal?.aborted) return undefined;
+			const rawBatch = lines.slice(i, i + batchLines).join('\n');
+			// A CRLF boundary must not become a bare CR at the end of a batch.
+			const batch = i + batchLines < lines.length && rawBatch.endsWith('\r') ? rawBatch.slice(0, -1) : rawBatch;
+			const highlighted = engine.codeToTokens(batch, {
+				...options,
+				...(grammarState ? { grammarState } : {}),
+			});
+			metadata ??= highlighted;
+			for (const tokenLine of highlighted.tokens) {
+				for (const token of tokenLine) token.offset += lineOffset;
+				result.push(tokenLine);
+			}
+			grammarState = engine.getLastGrammarState(highlighted.tokens);
+			onProgress?.(highlighted.tokens, lineOffset, lineOffset + batch.length);
+			lineOffset += rawBatch.length + (i + batchLines < lines.length ? 1 : 0);
+			if (i + batchLines < lines.length) {
+				const scheduler = (globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+				if (scheduler?.yield) await scheduler.yield();
+				else await new Promise<void>(resolve => setTimeout(resolve, 0));
 			}
 		}
 
-		if (!this.shiki) {
-			return undefined;
-		}
-
-		// load bundled language when needed（用 Set O(1) 查找）
-		if (!this.loadedLangSet.has(lang)) {
-			await this.shiki.loadLanguage(lang as BundledLanguage);
-			this.loadedLangSet.add(lang);
-		}
-
-		return this.shiki.codeToTokens(code, {
-			lang: lang as BundledLanguage,
-			theme,
-		});
+		return { ...metadata, tokens: result };
 	}
 
 	getTokenStyle(token: ThemedToken): { style: string; classes: string[] } {

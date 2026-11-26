@@ -16,30 +16,20 @@ export class ObsidianTheme {
 		if (themeName === 'obsidian-theme') {
 			return OBSIDIAN_THEME;
 		}
+		const customTheme = this.plugin.highlighter.getCustomTheme(themeName);
+		if (customTheme) return customTheme;
 
-		// For custom themes, we would need to load them here
-		// For now, we'll use built-in Shiki themes as fallback
-		const darkTheme = (this.plugin.loadedSettings.darkTheme as BuiltinTheme) || 'dark-plus';
-		const lightTheme = (this.plugin.loadedSettings.lightTheme as BuiltinTheme) || 'light-plus';
-
-		// Return a built-in theme based on current color scheme
-		return this.isDarkMode() ? darkTheme : lightTheme;
+		return themeName as BuiltinTheme;
 	}
 
 	async getThemeIdentifier(): Promise<string> {
 		const darkTheme = this.plugin.loadedSettings.darkTheme;
 		const lightTheme = this.plugin.loadedSettings.lightTheme;
 
-		// If either theme is set to 'obsidian-theme', use it
-		if (darkTheme === 'obsidian-theme' || lightTheme === 'obsidian-theme') {
-			return 'obsidian-theme';
-		}
-
-		// Otherwise use the appropriate built-in theme
 		return this.isDarkMode() ? darkTheme || 'dark-plus' : lightTheme || 'light-plus';
 	}
 
-	private isDarkMode(): boolean {
+	isDarkMode(): boolean {
 		// Check if the document has dark theme class
 		return document.body.classList.contains('theme-dark');
 	}
@@ -50,7 +40,7 @@ export class ObsidianTheme {
 	usingObsidianTheme(): boolean {
 		const darkTheme = this.plugin.loadedSettings.darkTheme;
 		const lightTheme = this.plugin.loadedSettings.lightTheme;
-		return darkTheme === 'obsidian-theme' || lightTheme === 'obsidian-theme';
+		return (this.isDarkMode() ? darkTheme : lightTheme) === 'obsidian-theme';
 	}
 
 	/**
