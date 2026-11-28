@@ -28,6 +28,10 @@ pre code,
 	white-space: pre;
 }
 
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-codeblock .shiki-token span {
+	color: inherit !important;
+}
+
 /* Font styles for syntax highlighting */
 span.shiki-bold {
 	font-weight: var(--bold-weight, 600);

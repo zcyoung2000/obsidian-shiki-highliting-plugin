@@ -148,6 +148,11 @@ describe('CodeMirror highlighting updates', () => {
 		await render;
 		expect(editor.plugin.highlighter.tokenizationCount).toBe(1);
 		expect(editor.instance.decorations.size).toBeGreaterThan(0);
+		const tokenClasses: string[] = [];
+		editor.instance.decorations.between(0, markdown.length, (_from: number, _to: number, decoration: any) => {
+			tokenClasses.push(decoration.spec.attributes.class);
+		});
+		expect(tokenClasses.every(classes => classes.includes('shiki-token'))).toBe(true);
 	});
 
 	test('retains visible colors if a replacement highlight is temporarily unavailable', async () => {

@@ -10,6 +10,7 @@ This change preserves existing code colors while replacement highlights are comp
 - Cancel background warm-up when foreground work starts. Cancel visible work on document changes, forced refresh, and destruction. Reject stale document/theme results and avoid duplicate visible work during repeated scrolling.
 - Initialize one engine per load, deduplicate concurrent language loads, load custom languages/themes normally, and serialize reloads so the latest settings win.
 - Highlight reading-mode fenced code blocks through the Markdown postprocessor, keeping source text intact and using text nodes for token content. Unsupported languages and failed highlights remain untouched; theme reloads rerender open reading views.
+- Apply the same `shiki-token` marker in CodeMirror and reading view. Nested native CodeMirror syntax spans inherit the Shiki token color instead of replacing it with Obsidian's editor syntax color.
 - Preserve grammar state, offsets, and CRLF boundaries across batches. Do not shorten long lines or reduce Shiki's grammar time budget.
 
 ## Automated checks

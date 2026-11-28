@@ -502,7 +502,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 								if (!token.content.length) continue;
 								const style = plugin.highlighter.getTokenStyle(token);
 								decorations.push(
-									Decoration.mark({ attributes: { style: style.style, class: style.classes.join(' ') } }).range(
+									Decoration.mark({ attributes: { style: style.style, class: ['shiki-token', ...style.classes].join(' ') } }).range(
 										base + token.offset,
 										Math.min(to, base + token.offset + token.content.length),
 									),
@@ -743,7 +743,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 						renderKey,
 						decorations: cached.tokens.map(t =>
 							Decoration.mark({
-								attributes: { style: t.style, class: t.classes },
+								attributes: { style: t.style, class: ['shiki-token', t.classes].filter(Boolean).join(' ') },
 							}).range(from + t.offset, from + t.offset + t.length),
 						),
 					};
@@ -786,7 +786,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 						block && {
 							renderKey,
 							decorations: block.tokens.map(token =>
-								Decoration.mark({ attributes: { style: token.style, class: token.classes } }).range(
+								Decoration.mark({ attributes: { style: token.style, class: ['shiki-token', token.classes].filter(Boolean).join(' ') } }).range(
 									from + token.offset,
 									Math.min(to, from + token.offset + token.length),
 								),
