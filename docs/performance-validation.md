@@ -9,13 +9,14 @@ This change preserves existing code colors while replacement highlights are comp
 - Keep relative token metadata in an LRU shared by split views, bounded by 200 blocks, 120,000 tokens, and 2,000,000 code characters. Validate cached source content before reuse.
 - Cancel background warm-up when foreground work starts. Cancel visible work on document changes, forced refresh, and destruction. Reject stale document/theme results and avoid duplicate visible work during repeated scrolling.
 - Initialize one engine per load, deduplicate concurrent language loads, load custom languages/themes normally, and serialize reloads so the latest settings win.
+- Highlight reading-mode fenced code blocks through the Markdown postprocessor, keeping source text intact and using text nodes for token content. Unsupported languages and failed highlights remain untouched; theme reloads rerender open reading views.
 - Preserve grammar state, offsets, and CRLF boundaries across batches. Do not shorten long lines or reduce Shiki's grammar time budget.
 
 ## Automated checks
 
 `bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 22 tests. `bun run build` produces the release `main.js`.
 
-Regression coverage includes synchronous warm-cache application, viewport-only tokenization, syntax-index reuse, incremental visible colors, repeated scrolls while a highlight is pending, stale document results, destroyed views, removed code syntax, inline marker selection behavior, four-backtick fences, far jumps into partially parsed blocks, retained colors during refresh, queued settings changes, and unloading during reload.
+Regression coverage includes synchronous warm-cache application, viewport-only tokenization, syntax-index reuse, incremental visible colors, repeated scrolls while a highlight is pending, stale document results, destroyed views, removed code syntax, inline marker selection behavior, four-backtick fences, far jumps into partially parsed blocks, retained colors during refresh, queued settings changes, unloading during reload, and reading-mode language detection, safe token rendering, failure fallback, and repeat processing.
 
 Real Shiki comparisons check token content, offsets, colors, and font styles against whole-block highlighting for JavaScript, multiline comments, Python multiline strings, HTML with embedded scripts, template literals, and CRLF documents. Cancellation and incremental batch delivery are also tested.
 

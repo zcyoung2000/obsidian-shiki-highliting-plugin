@@ -1,8 +1,9 @@
-import { Plugin } from 'obsidian';
+import { Plugin, type MarkdownView } from 'obsidian';
 import { createCm6Plugin } from 'src/codemirror/Cm6_ViewPlugin';
 import { DEFAULT_SETTINGS, type Settings } from 'src/settings/Settings';
 import { ShikiSettingsTab } from 'src/settings/SettingsTab';
 import { CodeHighlighter } from 'src/Highlighter';
+import { highlightReadingModeCodeBlocks } from 'src/readingMode';
 
 export default class ShikiPlugin extends Plugin {
 	highlighter!: CodeHighlighter;
@@ -53,24 +54,24 @@ export default class ShikiPlugin extends Plugin {
 			await this.highlighter.waitUntilReady();
 			if (this.unloaded) return;
 			// Keep existing colors until the latest engine is ready.
-			if (!this.reloadRequested) await this.updateCm6Plugin({ forceFull: true });
+			if (!this.reloadRequested) {
+				await this.updateCm6Plugin({ forceFull: true });
+				this.refreshReadingModeViews();
+			}
 		}
 	}
 
 	registerCodeBlockProcessors(): void {
-		// 极简处理器：只标记已处理，主要工作交给 CodeMirror
-		this.registerMarkdownPostProcessor(el => {
-			const codeBlocks = el.querySelectorAll('pre:not(.shiki-processed) code');
-			codeBlocks.forEach(codeElement => {
-				const preElement = codeElement.parentElement;
-				if (preElement) {
-					preElement.addClass('shiki-processed');
-				}
-			});
-		});
+		this.registerMarkdownPostProcessor(el => highlightReadingModeCodeBlocks(el, this.highlighter));
 		// 滚动 / 编辑的渲染由 CodeMirror 的 viewportChanged / docChanged 驱动，
 		// 无需在 document 上额外监听 scroll/wheel/editor-change（避免重复全文档刷新）。
 		// 屏幕外块的预渲染由 Cm6ViewPlugin 在空闲时主动完成，实现“滑动到哪已渲染好”。
+	}
+
+	private refreshReadingModeViews(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+			(leaf.view as MarkdownView).previewMode.rerender();
+		}
 	}
 
 	onunload(): void {

@@ -20,8 +20,13 @@ body {
 
 /* Disable ligatures in code blocks to prevent incorrect highlighting */
 pre code,
+.markdown-preview-view pre code,
 .markdown-source-view.mod-cm6 .cm-editor .cm-line {
 	font-variant-ligatures: no-contextual;
+}
+
+.markdown-preview-view pre code.shiki-reading-mode > .shiki-token {
+	white-space: pre;
 }
 
 /* Font styles for syntax highlighting */
