@@ -1,123 +1,32 @@
-# Obsidian Shiki Plugin
+# Shiki Highlighter
 
-This plugin integrates [shiki](https://shiki.style/) via [Expressive Code](https://expressive-code.com/) into Obsidian, providing better syntax highlighting for over 100 languages.
+Shiki syntax highlighting for fenced code blocks in Obsidian reading view, Live Preview, and source mode. Code blocks use the selected light or dark Shiki theme; the built-in Obsidian theme follows the active vault theme.
 
-This plugin works in reading, live preview and edit mode, providing a consistent experience across the app.
+## Features
 
-Below is an example with line numbers, a custom header, and line highlighting.
+- Syntax highlighting for Shiki's bundled languages and custom TextMate grammars.
+- Built-in Shiki themes, Obsidian theme colors, and custom VS Code theme JSON files.
+- Optional inline highlighting with the `{language} code` format.
+- Lazy language loading, bounded token caching, and idle-time highlighting of nearby code blocks.
 
-![exampleImage](https://raw.githubusercontent.com/mProjectsCode/obsidian-shiki-plugin/master/exampleImage.png)
+## Settings
 
-## Comparison
+Choose separate themes for dark and light mode. Custom theme and language folders are paths relative to the vault. Add language exclusions to keep selected languages under Obsidian's native renderer. Settings that affect highlighting are applied with **Reload Highlighter**.
 
-Default Obsidian syntax highlighting:
-
-![exampleImageObsidian](https://raw.githubusercontent.com/mProjectsCode/obsidian-shiki-plugin/master/exampleImageObsidian.png)
-
-Shiki Plugin syntax highlighting:
-
-![exampleImagePlain](https://raw.githubusercontent.com/mProjectsCode/obsidian-shiki-plugin/master/exampleImagePlain.png)
-
-## Usage
-
-The plugin will automatically highlight code blocks in your notes.
-
-### Inline Highlighting
-
-This plugin offers inline code block highlighting. The language for inline code blocks is specified via `{lang} code`.
+Inline code highlighting can be turned off in the plugin settings. When enabled, write inline code in this form:
 
 ```md
-Some inline code `{jsx} <button role="button" />`.
+An inline example: `{jsx} <button>Save</button>`.
 ```
-
-This feature can be turned off in the settings.
-
-### Custom Themes
-
-This plugin comes bundled with a [wide variety of themes](https://expressive-code.com/guides/themes/#using-bundled-themes). In addition, it supports custom JSON theme files compatible with VS Code. To enable custom themes, create a folder containing your theme files, and specify the folder's path relative to your Vault in the plugin settings. After restarting Obsidian, your custom themes will be available in the Theme dropdown.
-
-## Code Block Configuration
-
-To configure the code block you add the configuration options on the same line as the opening triple backticks.
-
-````md
-```language configurationHere
-some code ...
-```
-````
-
-More info on the configuration options can be found on the [Expressive Code homepage](https://expressive-code.com/).
-
-### Line Numbers
-
-Line numbers can be enabled with `showLineNumbers`.
-
-````md
-```language showLineNumbers
-some code ...
-```
-````
-
-### Title
-
-A title can be added with `title="Title Here"`.
-
-````md
-```language title="Title Here"
-some code ...
-```
-````
-
-### Line Highlighting
-
-Line highlighting can be enabled with `{1, 5-10}`.
-Lines can either be single lines or ranges.
-
-````md
-```language {1, 5-10}
-some code ...
-```
-````
-
-### Diff Highlighting
-
-Diff highlighting can be enabled with `ins={1}` and `del={5-10}`.
-Lines specified in `ins` will be highlighted green, and lines specified in `del` will be highlighted red.
-Lines can once again either be single lines or ranges.
-
-````md
-```language ins={1} del={5-10}
-some code ...
-```
-````
-
-When the language is set to `diff`, the plugin will automatically enable diff highlighting for lines either prefixed by `+` or `-`.
-
-## License
-
-[MIT](https://github.com/mProjectsCode/obsidian-shiki-plugin/blob/master/LICENSE)
 
 ## Installation
 
-### Obsidian Marketplace (Recommended)
+Install **Shiki Highlighter** from Obsidian's Community Plugins, or install a compatible release through BRAT. For a manual installation, copy `main.js`, `manifest.json`, and `styles.css` into `.obsidian/plugins/shiki-highlighter/`, then enable the plugin in Obsidian.
 
-1. Open `Settings -> Community Plugins` in your vault
-2. Click on the `Browse` button in the `Community plugins` section
-3. Search for `Shiki Highlighter`
-4. Select `Shiki Highlighter` and click first `Install`, then `Enable`
+## Development
 
-### BRAT
+Install dependencies with `bun install`, run `bun run check` for formatting, type checks, lint, and tests, and run `bun run build` to create `main.js`.
 
-1. Install and enable the `BRAT` plugin
-2. Run the `BRAT: Plugins: Add a beta plugin for testing` command
-3. Enter `https://github.com/mProjectsCode/obsidian-shiki-plugin` into the text field
-4. Click on `Add Pluign`
+## License
 
-## Credits
-
-This plugin uses [shiki](https://shiki.style/), [Expressive Code](https://expressive-code.com/), and parts of the Dracula VSCode theme for syntax highlighting.
-
-Special thanks to:
-
-- Hippo (hippotastic) for their work and support with Expressive Code
-- sailKite for CSS help and testing the plugin
+MIT. See [LICENSE](LICENSE).

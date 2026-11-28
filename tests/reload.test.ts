@@ -28,6 +28,14 @@ function fixture() {
 }
 
 describe('highlighter reload coordination', () => {
+	test('loadSettings removes the obsolete theme color preference', async () => {
+		const plugin = Object.create(ShikiPlugin.prototype) as ShikiPlugin;
+		(plugin as any).loadData = async () => ({ preferThemeColors: false, inlineHighlighting: false });
+		await plugin.loadSettings();
+		expect(Object.hasOwn(plugin.settings, 'preferThemeColors')).toBe(false);
+		expect(plugin.settings.inlineHighlighting).toBe(false);
+	});
+
 	test('changes received during initialization are applied by the next serialized reload', async () => {
 		const editor = fixture();
 		const gate = deferred();

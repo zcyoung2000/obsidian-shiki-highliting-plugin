@@ -3,7 +3,7 @@
 	"name": "Shiki Highlighter",
 	"version": "0.8.0-simple",
 	"minAppVersion": "1.5.0",
-	"description": "Simple syntax highlighting for code blocks with Shiki - no decorations, just pure highlighting.",
+	"description": "Shiki syntax highlighting for code blocks in all Obsidian views.",
 	"author": "Moritz Jung",
 	"authorUrl": "https://www.moritzjung.dev",
 	"fundingUrl": "https://github.com/sponsors/mProjectsCode",

@@ -81,7 +81,9 @@ export default class ShikiPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData()) as Settings;
+		const savedSettings = (await this.loadData()) as (Partial<Settings> & { preferThemeColors?: boolean }) | null;
+		if (savedSettings) delete savedSettings.preferThemeColors;
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, savedSettings) as Settings;
 
 		// migrate the theme to darkTheme and lightTheme
 		if (this.settings.theme !== undefined) {

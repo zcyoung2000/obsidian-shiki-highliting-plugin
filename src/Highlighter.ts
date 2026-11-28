@@ -23,9 +23,6 @@ interface CustomTheme {
 	tokenColors?: ThemeRegistration['settings'];
 }
 
-// some languages break obsidian's `registerMarkdownCodeBlockProcessor`, so we blacklist them
-const LANGUAGE_BLACKLIST = new Set(['c++', 'c#', 'f#', 'mermaid']);
-
 // some languages are considered "special" by shiki.isSpecialLang
 const LANGUAGE_SPECIAL = new Set(['plaintext', 'txt', 'text', 'plain', 'ansi']);
 
@@ -42,7 +39,7 @@ export class CodeHighlighter {
 	private cachedThemeIdentifier: string | null = null;
 
 	// 缓存安全语言集合，避免每次 filter + includes 线性查找
-	private safeLanguageSet: Map<string, string> | null = null;
+	private highlightableLanguages: Map<string, string> | null = null;
 
 	// 已加载语言集合，避免每次 getLoadedLanguages().includes 线性查找
 	private loadedLangSet = new Set<string>();
@@ -72,8 +69,8 @@ export class CodeHighlighter {
 		if (generation !== this.initializationGeneration) return;
 		this.supportedLanguages = [...Object.keys(bundledLanguages), ...LANGUAGE_SPECIAL, ...this.customLanguages.map(i => i.name)];
 		// supportedLanguages 重建后失效安全语言缓存
-		this.safeLanguageSet = null;
-		await this.loadShiki();
+		this.highlightableLanguages = null;
+		this.loadShiki();
 	}
 
 	async unload(): Promise<void> {
@@ -82,7 +79,7 @@ export class CodeHighlighter {
 			this.shiki.dispose();
 			this.shiki = null;
 		}
-		this.safeLanguageSet = null;
+		this.highlightableLanguages = null;
 		this.loadedLangSet.clear();
 		this.languageLoadPromises.clear();
 		this.initializationPromise = Promise.resolve();
@@ -157,9 +154,9 @@ export class CodeHighlighter {
 		this.customThemes.sort((a, b) => a.displayName.localeCompare(b.displayName));
 	}
 
-	async loadShiki(): Promise<void> {
+	loadShiki(): void {
 		const generation = this.initializationGeneration;
-		const theme = await this.obsidianTheme.getTheme();
+		const theme = this.obsidianTheme.getTheme();
 		if (generation !== this.initializationGeneration) return;
 		this.cachedThemeIdentifier = typeof theme === 'string' ? theme : theme.name!;
 		this.loadedLangSet.clear();
@@ -193,38 +190,18 @@ export class CodeHighlighter {
 	}
 
 	/**
-	 * All languages that are safe to use with Obsidian's `registerMarkdownCodeBlockProcessor`.
+	 * Languages enabled for syntax highlighting.
 	 */
-	obsidianSafeLanguageNames(): string[] {
-		return this.supportedLanguages.filter(lang => !LANGUAGE_BLACKLIST.has(lang) && !this.plugin.loadedSettings.disabledLanguages.includes(lang));
+	private getEnabledLanguageNames(): string[] {
+		return this.supportedLanguages.filter(lang => !this.plugin.loadedSettings.disabledLanguages.includes(lang));
 	}
 
 	/**
-	 * 带缓存的安全语言集合，用于 O(1) 查找。
-	 * supportedLanguages / disabledLanguages 变化时通过 load/unload 失效。
+	 * Cache enabled language names for constant-time lookup.
 	 */
-	private getSafeLanguageSet(): Map<string, string> {
-		this.safeLanguageSet ??= new Map(this.obsidianSafeLanguageNames().map(lang => [lang.toLowerCase(), lang]));
-		return this.safeLanguageSet;
-	}
-
-	/**
-	 * 失效安全语言集合缓存（disabledLanguages 变化时调用）。
-	 */
-	invalidateLanguageCache(): void {
-		this.safeLanguageSet = null;
-	}
-
-	/**
-	 * Get base language names without case variations
-	 */
-	getBaseLanguageNames(): string[] {
-		const baseLanguages = this.supportedLanguages.filter(
-			lang => !LANGUAGE_BLACKLIST.has(lang) && !this.plugin.loadedSettings.disabledLanguages.includes(lang),
-		);
-
-		// Return only lowercase versions to avoid duplicates
-		return [...new Set(baseLanguages.map(lang => lang.toLowerCase()))];
+	private getHighlightableLanguages(): Map<string, string> {
+		this.highlightableLanguages ??= new Map(this.getEnabledLanguageNames().map(lang => [lang.toLowerCase(), lang]));
+		return this.highlightableLanguages;
 	}
 
 	getCustomTheme(themeName: string): ThemeRegistration | undefined {
@@ -241,7 +218,7 @@ export class CodeHighlighter {
 	}
 
 	canHighlight(lang: string): boolean {
-		return this.getSafeLanguageSet().has(lang.toLowerCase());
+		return this.getHighlightableLanguages().has(lang.toLowerCase());
 	}
 
 	async getHighlightTokens(
@@ -252,7 +229,7 @@ export class CodeHighlighter {
 	): Promise<TokensResult | undefined> {
 		if (signal?.aborted) return undefined;
 		const normalizedLang = lang.toLowerCase();
-		const canonicalLang = this.getSafeLanguageSet().get(normalizedLang);
+		const canonicalLang = this.getHighlightableLanguages().get(normalizedLang);
 		if (!canonicalLang) {
 			return undefined;
 		}
@@ -261,7 +238,7 @@ export class CodeHighlighter {
 		await this.waitUntilReady();
 		if (!this.shiki || generation !== this.initializationGeneration || signal?.aborted) return undefined;
 
-		this.cachedThemeIdentifier ??= await this.obsidianTheme.getThemeIdentifier();
+		this.cachedThemeIdentifier ??= this.obsidianTheme.getThemeIdentifier();
 		const theme = this.cachedThemeIdentifier;
 
 		const engine = this.shiki;

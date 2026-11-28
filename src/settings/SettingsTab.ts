@@ -77,16 +77,6 @@ export class ShikiSettingsTab extends PluginSettingTab {
 					});
 			});
 
-		new Setting(this.containerEl)
-			.setName('Prefer theme colors')
-			.setDesc('When enabled the plugin will prefer theme colors over CSS variables for things like the code block background.')
-			.addToggle(toggle => {
-				toggle.setValue(this.plugin.settings.preferThemeColors).onChange(async value => {
-					this.plugin.settings.preferThemeColors = value;
-					await this.plugin.saveSettings();
-				});
-			});
-
 		new Setting(this.containerEl).setHeading().setName('Languages');
 
 		const customLanguageFolderSetting = new Setting(this.containerEl)

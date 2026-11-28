@@ -14,14 +14,13 @@ body {
 
 /* Code block spacing */
 .markdown-preview-view pre,
-.markdown-source-view.mod-cm6 .cm-editor .cm-line {
+.markdown-source-view.mod-cm6 .cm-editor .cm-line.HyperMD-codeblock {
 	margin-block: var(--p-spacing);
 }
 
 /* Disable ligatures in code blocks to prevent incorrect highlighting */
 pre code,
-.markdown-preview-view pre code,
-.markdown-source-view.mod-cm6 .cm-editor .cm-line {
+.markdown-source-view.mod-cm6 .cm-editor .cm-line.HyperMD-codeblock {
 	font-variant-ligatures: no-contextual;
 }
 

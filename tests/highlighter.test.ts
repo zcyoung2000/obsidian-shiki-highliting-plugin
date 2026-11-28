@@ -73,6 +73,24 @@ describe('highlighter lifecycle and theme selection', () => {
 		expect((await highlighter.getHighlightTokens('hello', 'text'))?.themeName).toBe('demo.json');
 	});
 
+	test('direct Shiki highlighting supports languages formerly blocked for code-block processors', async () => {
+		const { highlighter } = fixture();
+		await highlighter.load();
+		await highlighter.waitUntilReady();
+		for (const language of ['c++', 'c#', 'f#', 'mermaid']) {
+			expect(highlighter.canHighlight(language)).toBe(true);
+			expect(await highlighter.getHighlightTokens('const value = 1;', language)).toBeDefined();
+		}
+	});
+
+	test('configured language exclusions remain inactive in direct renderers', async () => {
+		const { plugin, highlighter } = fixture();
+		plugin.loadedSettings.disabledLanguages = ['mermaid'];
+		await highlighter.load();
+		expect(highlighter.canHighlight('mermaid')).toBe(false);
+		expect(await highlighter.getHighlightTokens('graph TD; A-->B;', 'mermaid')).toBeUndefined();
+	});
+
 	test('large code blocks preserve token styles and absolute offsets across yield boundaries', async () => {
 		const { highlighter } = fixture();
 		await highlighter.load();

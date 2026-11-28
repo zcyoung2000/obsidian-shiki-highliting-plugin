@@ -14,7 +14,7 @@ This change preserves existing code colors while replacement highlights are comp
 
 ## Automated checks
 
-`bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 22 tests. `bun run build` produces the release `main.js`.
+`bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 28 tests. `bun run build` produces the release `main.js`.
 
 Regression coverage includes synchronous warm-cache application, viewport-only tokenization, syntax-index reuse, incremental visible colors, repeated scrolls while a highlight is pending, stale document results, destroyed views, removed code syntax, inline marker selection behavior, four-backtick fences, far jumps into partially parsed blocks, retained colors during refresh, queued settings changes, unloading during reload, and reading-mode language detection, safe token rendering, failure fallback, and repeat processing.
 

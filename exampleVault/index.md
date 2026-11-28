@@ -4,7 +4,7 @@ test: hello
 
 TypeScript code parsiNOM
 
-```ts title="A part of ParsiNOM" {13-15, 22-29} showLineNumbers
+```ts
 export class Parser<const SType extends STypeBase> {
 	public p: ParseFunction<SType>;
 
@@ -39,7 +39,7 @@ export class Parser<const SType extends STypeBase> {
 
 CSS code
 
-```css title="Some CSS by sailKite" showLineNumbers {2} ins={6-8, 15-17} del={15-17}
+```css
 input:is([data-task="式"], [data-task="式"] > *):checked::after {
     content: "式";
     color: transparent;
@@ -83,20 +83,20 @@ input:is([data-task="字"], [data-task="字"] > *):checked::after {
 
 Bash
 
-```bash title="Other Title"
+```bash
 echo "Hello"
 ```
 
 ```diff
-+ this line will be marked as inserted
-- this line will be marked as deleted
++ added line syntax
+- removed line syntax
   this is a regular line
 ```
 
 > [!NOTE]
-> ```diff showLineNumbers
-> + this line will be marked as inserted
-> - this line will be marked as deleted
+> ```diff
+> + added line syntax
+> - removed line syntax
 >   this is a regular line
 > ```
 

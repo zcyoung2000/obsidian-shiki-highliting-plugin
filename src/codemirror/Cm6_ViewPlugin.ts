@@ -55,7 +55,6 @@ interface CachedToken {
 }
 
 interface CachedBlock {
-	contentHash: string;
 	content: string;
 	language: string;
 	tokens: CachedToken[];
@@ -98,7 +97,6 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			decorations: DecorationSet;
 			view: EditorView;
 			private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-			private pendingChangedRange: { from: number; to: number } | null = null;
 			// 已渲染块追踪（位置 key → content hash），避免对同一位置重复 tokenize
 			private renderedBlocks = new Map<string, string>();
 			// 全文档代码块列表缓存（docChanged 时失效），预渲染复用避免重复正则扫描
@@ -139,11 +137,8 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					// 先渲染视口内（即时可见），视口外由预渲染在空闲时补齐，避免 reload 卡顿。
 					this.renderedBlocks.clear();
 					this.allBlocksCache = null;
-					await this.updateWidgets(this.view, {});
-				} else {
-					// 已有装饰：刷新视口内（主题色变化等需要重新应用装饰）
-					await this.updateWidgets(this.view, {});
 				}
+				await this.updateWidgets(this.view, {});
 			}
 
 			/**
@@ -164,15 +159,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					this.renderedBlocks.clear();
 					this.allBlocksCache = null;
 
-					let changedFrom = Infinity;
-					let changedTo = -Infinity;
-
-					update.changes.iterChanges((_fromA, _toA, fromB, toB) => {
-						changedFrom = Math.min(changedFrom, fromB);
-						changedTo = Math.max(changedTo, toB);
-					});
-
-					this.scheduleUpdate(update.view, changedFrom, changedTo);
+					this.scheduleUpdate();
 				} else if (update.viewportChanged) {
 					// 视口变化：渲染新进入视口的块（已渲染块命中 renderedBlocks 跳过，无 tokenize 成本）
 					void this.updateWidgets(update.view, { inViewUpdate: true });
@@ -189,26 +176,15 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			}
 
 			/**
-			 * Schedule a debounced update for document changes, tracking the affected range
+			 * Debounce highlighting after document changes.
 			 */
-			private scheduleUpdate(view: EditorView, changedFrom: number, changedTo: number): void {
-				if (this.pendingChangedRange) {
-					this.pendingChangedRange.from = Math.min(this.pendingChangedRange.from, changedFrom);
-					this.pendingChangedRange.to = Math.max(this.pendingChangedRange.to, changedTo);
-				} else {
-					this.pendingChangedRange = { from: changedFrom, to: changedTo };
-				}
-
+			private scheduleUpdate(): void {
 				if (this.debounceTimer) {
 					clearTimeout(this.debounceTimer);
 				}
 
 				this.debounceTimer = setTimeout(() => {
-					const range = this.pendingChangedRange;
-					this.pendingChangedRange = null;
-					if (range) {
-						void this.updateWidgets(this.view, { changedRange: range });
-					}
+					void this.updateWidgets(this.view, { skipPreRender: true });
 				}, DEBOUNCE_DELAY);
 			}
 
@@ -309,11 +285,11 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				options: {
 					selectionOnly?: boolean;
 					selectionRanges?: { from: number; to: number }[];
-					changedRange?: { from: number; to: number };
+					skipPreRender?: boolean;
 					inViewUpdate?: boolean;
 				} = {},
 			): Promise<void> {
-				const { selectionOnly = false, changedRange } = options;
+				const { selectionOnly = false, skipPreRender = false } = options;
 				if (this.destroyed) return;
 				if (!selectionOnly) this.cancelPreRender();
 				const renderGeneration = this.renderGeneration;
@@ -554,9 +530,9 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				await Promise.all(pending);
 				if (!isCurrent()) return;
 
-				// 编辑时（changedRange）不调度预渲染，避免抢占输入响应；
+				// 编辑后不调度预渲染，避免抢占输入响应；
 				// 其余情况（首次 / 视口变化）调度屏幕外块的预渲染。
-				if (!selectionOnly && !changedRange) {
+				if (!selectionOnly && !skipPreRender) {
 					this.schedulePreRender(view);
 				}
 			}
@@ -691,7 +667,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 								});
 							}
 
-							touchCache(contentHash, { contentHash, content: block.content, language: block.lang.toLowerCase(), tokens: cachedTokens });
+							touchCache(contentHash, { content: block.content, language: block.lang.toLowerCase(), tokens: cachedTokens });
 						} catch {
 							// Silently skip failed pre-renders
 						}
@@ -793,7 +769,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 								});
 							}
 						}
-						const cachedBlock = { contentHash, content, language: language.toLowerCase(), tokens: cachedTokens };
+						const cachedBlock = { content, language: language.toLowerCase(), tokens: cachedTokens };
 						touchCache(contentHash, cachedBlock);
 						return cachedBlock;
 					});
