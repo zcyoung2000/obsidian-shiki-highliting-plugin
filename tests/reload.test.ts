@@ -18,6 +18,7 @@ function fixture() {
 	plugin.updateCm6Plugin = async () => {
 		refreshes++;
 	};
+	(plugin as any).app = { workspace: { getLeavesOfType: () => [] } };
 	return {
 		plugin,
 		get refreshes() {
