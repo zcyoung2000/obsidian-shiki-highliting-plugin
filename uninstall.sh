@@ -2,8 +2,13 @@
 
 # 卸载 Shiki Highlighter 插件
 
-OBSIDIAN_CONFIG_DIR="/Users/Henry/Library/Mobile Documents/iCloud~md~obsidian/Documents/HenryNote/.obsidian"
-PLUGIN_NAME="shiki-highlighter"
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OBSIDIAN_CONFIG_DIR="${1:-${OBSIDIAN_CONFIG_DIR:-/Users/Henry/Library/Mobile Documents/iCloud~md~obsidian/Documents/HenryNote/.obsidian}}"
+cd "$SCRIPT_DIR"
+PLUGIN_NAME="$(bun -p 'require("./manifest.json").id')"
+[[ "$PLUGIN_NAME" =~ ^[a-z][a-z-]*$ ]] && [ "$PLUGIN_NAME" != "shiki-highlighter" ] || exit 1
 
 echo "🗑️  卸载 Shiki Highlighter 插件..."
 
@@ -13,7 +18,7 @@ if [ -d "$TARGET_DIR" ]; then
     echo "📁 找到插件目录: $TARGET_DIR"
 
     # 创建备份
-    BACKUP_DIR="${TARGET_DIR}_uninstalled_$(date +%Y%m%d_%H%M%S)"
+    BACKUP_DIR="$(mktemp -d "$OBSIDIAN_CONFIG_DIR/plugin-backup-$PLUGIN_NAME-XXXXXXXX")/$PLUGIN_NAME"
     echo "💾 备份到: $BACKUP_DIR"
     mv "$TARGET_DIR" "$BACKUP_DIR"
 

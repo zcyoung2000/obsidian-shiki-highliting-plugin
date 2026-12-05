@@ -34,4 +34,4 @@ Runtime timings varied substantially with other processes and background-window 
 
 ## Delivery
 
-Install the built `main.js` together with this repository's `manifest.json` and `styles.css` in the vault's `.obsidian/plugins/shiki-highlighter` directory, then reload the plugin. Preserve `data.json` to keep existing settings. A release build bundles its languages and themes; this change does not reduce bundle size or add reading-view rendering features.
+Install the built `main.js` together with this repository's `manifest.json` and `styles.css` in the vault's `.obsidian/plugins/shiki-highlighter-local` directory, then reload the plugin. Preserve `data.json` to keep existing settings. The independent local ID prevents upstream community updates from replacing this installation. A release build bundles its languages and themes; this change does not reduce bundle size or add reading-view rendering features.

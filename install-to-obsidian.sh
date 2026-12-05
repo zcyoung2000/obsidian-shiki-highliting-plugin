@@ -6,8 +6,8 @@
 set -e  # 遇到错误时退出
 
 # 配置路径
-OBSIDIAN_CONFIG_DIR="/Users/Henry/Library/Mobile Documents/iCloud~md~obsidian/Documents/HenryNote/.obsidian"
-PLUGIN_NAME="shiki-highlighter"
+DEFAULT_OBSIDIAN_CONFIG_DIR="/Users/Henry/Library/Mobile Documents/iCloud~md~obsidian/Documents/HenryNote/.obsidian"
+OBSIDIAN_CONFIG_DIR="${1:-${OBSIDIAN_CONFIG_DIR:-$DEFAULT_OBSIDIAN_CONFIG_DIR}}"
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 颜色输出
@@ -80,7 +80,7 @@ clean_build() {
 install_dependencies() {
     print_info "安装项目依赖..."
 
-    if bun install; then
+    if bun install --frozen-lockfile; then
         print_success "依赖安装完成"
     else
         print_error "依赖安装失败"
@@ -133,13 +133,18 @@ install_to_obsidian() {
 
     # 如果目标目录已存在，先备份
     if [ -d "$TARGET_DIR" ]; then
-        BACKUP_DIR="${TARGET_DIR}_backup_$(date +%Y%m%d_%H%M%S)"
+        BACKUP_DIR="$(mktemp -d "$OBSIDIAN_CONFIG_DIR/plugin-backup-$PLUGIN_NAME-XXXXXXXX")/$PLUGIN_NAME"
         print_warning "发现已安装的插件，备份到: $BACKUP_DIR"
-        mv "$TARGET_DIR" "$BACKUP_DIR"
+        cp -R "$TARGET_DIR" "$BACKUP_DIR"
     fi
 
     # 创建目标目录
     mkdir -p "$TARGET_DIR"
+
+    if [ ! -e "$TARGET_DIR/data.json" ] && [ -f "$OBSIDIAN_CONFIG_DIR/plugins/shiki-highlighter/data.json" ]; then
+        cp "$OBSIDIAN_CONFIG_DIR/plugins/shiki-highlighter/data.json" "$TARGET_DIR/data.json"
+        print_info "已迁移原版插件设置"
+    fi
 
     # 复制必要文件
     print_info "复制插件文件..."
@@ -151,7 +156,7 @@ install_to_obsidian() {
 
     # 检查文件是否复制成功
     for file in "main.js" "styles.css" "manifest.json"; do
-        if [ ! -f "$TARGET_DIR/$file" ]; then
+        if ! cmp -s "$file" "$TARGET_DIR/$file"; then
             print_error "文件复制失败: $file"
             exit 1
         fi
@@ -204,13 +209,13 @@ show_next_steps() {
     echo
     print_info "后续步骤:"
     echo "1. 🔧 重启 Obsidian 应用"
-    echo "2. ⚙️  在设置中启用 'Shiki Highlighter' 插件"
+    echo "2. ⚙️  在设置中禁用原版，仅启用 'Shiki Highlighter Local' 插件"
     echo "3. 🎨 根据需要配置主题和语言设置"
     echo
     print_warning "注意事项:"
     echo "- 如果插件未显示在设置中，请检查 Obsidian 版本是否 >= 1.5.0"
     echo "- 如有问题，可以查看 Obsidian 开发者工具的控制台"
-    echo "- 备份文件位于插件目录的 _backup_* 文件夹中"
+    echo "- 备份文件位于配置目录的 plugin-backup-* 文件夹中（在 plugins 外）"
     echo
     print_info "插件特性:"
     echo "- ✨ 纯净的语法高亮，无装饰性元素"
@@ -221,6 +226,11 @@ show_next_steps() {
 
 # 主函数
 main() {
+    cd "$CURRENT_DIR"
+    check_dependencies
+    PLUGIN_NAME="$(bun -p 'require("./manifest.json").id')"
+    [[ "$PLUGIN_NAME" =~ ^[a-z][a-z-]*$ ]] || { print_error "插件 ID 无效"; exit 1; }
+    [ "$PLUGIN_NAME" != "shiki-highlighter" ] || { print_error "拒绝覆盖原版插件：请保留独立的本地插件 ID"; exit 1; }
     print_header
 
     # 确认安装

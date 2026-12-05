@@ -13,7 +13,6 @@ set -e  # 遇到错误即退出
 # 配置（优先级：命令行参数 > 环境变量 > 默认值）
 DEFAULT_OBSIDIAN_CONFIG_DIR="/Users/Henry/Library/Mobile Documents/iCloud~md~obsidian/Documents/HenryNote/.obsidian"
 OBSIDIAN_CONFIG_DIR="${1:-${OBSIDIAN_CONFIG_DIR:-$DEFAULT_OBSIDIAN_CONFIG_DIR}}"
-PLUGIN_NAME="shiki-highlighter"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 颜色输出
@@ -27,6 +26,10 @@ warn() { echo -e "${YELLOW}⚠️  $1${NC}"; }
 fail() { echo -e "${RED}❌ $1${NC}" >&2; exit 1; }
 
 cd "$SCRIPT_DIR"
+command -v bun > /dev/null || fail "未找到 bun，请先安装构建依赖"
+PLUGIN_NAME="$(bun -p 'require("./manifest.json").id')"
+[[ "$PLUGIN_NAME" =~ ^[a-z][a-z-]*$ ]] || fail "manifest.json 中的插件 ID 无效"
+[ "$PLUGIN_NAME" != "shiki-highlighter" ] || fail "拒绝覆盖原版插件：请保留独立的本地插件 ID"
 
 echo "🚀 快速安装 $PLUGIN_NAME..."
 echo "📁 目标: $OBSIDIAN_CONFIG_DIR/plugins/$PLUGIN_NAME"
@@ -47,12 +50,22 @@ done
 
 # 4. 复制到 Obsidian 插件目录
 TARGET_DIR="$OBSIDIAN_CONFIG_DIR/plugins/$PLUGIN_NAME"
+LEGACY_DIR="$OBSIDIAN_CONFIG_DIR/plugins/shiki-highlighter"
+if [ -d "$TARGET_DIR" ]; then
+	BACKUP_DIR="$(mktemp -d "$OBSIDIAN_CONFIG_DIR/plugin-backup-$PLUGIN_NAME-XXXXXXXX")"
+	cp -R "$TARGET_DIR" "$BACKUP_DIR/"
+	echo "💾 安装前备份: $BACKUP_DIR/$PLUGIN_NAME"
+fi
 mkdir -p "$TARGET_DIR"
+if [ ! -e "$TARGET_DIR/data.json" ] && [ -f "$LEGACY_DIR/data.json" ]; then
+	cp "$LEGACY_DIR/data.json" "$TARGET_DIR/data.json"
+	echo "⚙️ 已迁移原版插件设置"
+fi
 cp main.js styles.css manifest.json "$TARGET_DIR/"
 
 # 5. 复制后再次确认（cp 在某些情况下静默失败）
 for f in main.js styles.css manifest.json; do
-	[ -f "$TARGET_DIR/$f" ] || fail "文件复制失败: $f"
+	cmp -s "$f" "$TARGET_DIR/$f" || fail "文件复制校验失败: $f"
 done
 
 echo
@@ -60,3 +73,6 @@ ok "安装完成！"
 echo "📁 安装位置: $TARGET_DIR"
 echo "📄 main.js: $(du -h "$TARGET_DIR/main.js" | cut -f1)"
 echo "🔄 请重启 Obsidian（或在设置中禁用→重新启用插件）以加载新版本"
+if [ -d "$LEGACY_DIR" ]; then
+	warn "请禁用原版 Shiki Highlighter，仅启用 Shiki Highlighter Local，避免重复高亮"
+fi

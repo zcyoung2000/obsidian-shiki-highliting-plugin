@@ -1,9 +1,9 @@
 {
-	"id": "shiki-highlighter",
-	"name": "Shiki Highlighter",
+	"id": "shiki-highlighter-local",
+	"name": "Shiki Highlighter Local",
 	"version": "0.8.0-simple",
 	"minAppVersion": "1.5.0",
-	"description": "Shiki syntax highlighting for code blocks in all Obsidian views.",
+	"description": "Locally customized Shiki syntax highlighting for all Obsidian views. Updated manually from source.",
 	"author": "Moritz Jung",
 	"authorUrl": "https://www.moritzjung.dev",
 	"fundingUrl": "https://github.com/sponsors/mProjectsCode",
