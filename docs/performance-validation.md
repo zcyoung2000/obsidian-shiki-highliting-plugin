@@ -15,7 +15,7 @@ This change preserves existing code colors while replacement highlights are comp
 
 ## Automated checks
 
-`bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 28 tests. `bun run build` produces the release `main.js`.
+`bun run check` passes formatting, TypeScript, ESLint with zero warnings, and 44 tests. `bun run build` produces the release `main.js`.
 
 Regression coverage includes synchronous warm-cache application, viewport-only tokenization, syntax-index reuse, incremental visible colors, repeated scrolls while a highlight is pending, stale document results, destroyed views, removed code syntax, inline marker selection behavior, four-backtick fences, far jumps into partially parsed blocks, retained colors during refresh, queued settings changes, unloading during reload, and reading-mode language detection, safe token rendering, failure fallback, and repeat processing.
 
@@ -31,6 +31,14 @@ Validation used an isolated, temporary plugin and in-memory editors with Obsidia
 - For the final semantic comparison only, Shiki's wall-clock grammar timeout was disabled in both paths to eliminate OS scheduling noise. Production retains Shiki's default timeout. Earlier comparisons with the default timeout also passed, but became inconsistent under background load; those timings are not used as performance acceptance criteria.
 
 Runtime timings varied substantially with other processes and background-window scheduling. These checks establish rendering behavior and grammar consistency; they do not establish a universal frame-rate guarantee. Individual very long lines and first-time language loading can still take time. Native syntax highlighting and previously installed colors remain available while Shiki computes replacements.
+
+## Cleanup regression validation
+
+The interactive installer now delegates to the quick installer. Twelve isolated installation tests passed before and after this change, covering both entry points, locked dependency installation, settings migration and preservation, backup placement, upstream ID rejection, failed builds, cancellation, destination precedence, and local-only uninstallation. The tests use temporary vaults and a stub build command; the real release build is checked separately.
+
+Four additional editor tests cover multiple cursors at inline boundaries, source-mode marker visibility, selection changes during pending highlighting, and identical cached token offsets, colors, and font classes between foreground and idle rendering. Existing reload, cancellation, scrolling, custom grammar/theme, reading-mode, and multiline tokenization tests remain in place. Type checks also pass with unused locals and parameters enabled, and for the automation project.
+
+A temporary Obsidian fixture compared the previous committed editor implementation with the cleanup in native HyperMD editors. Both implementations received the same real Shiki token results to isolate decoration and cache behavior from tokenizer timing variation. Decoration ranges, styles, classes, selection behavior, and source text matched in Live Preview and source mode. Renderer screenshots of both comparisons were visually inspected. The fixture was removed afterwards; personal notes and the installed local plugin build were not replaced.
 
 ## Delivery
 

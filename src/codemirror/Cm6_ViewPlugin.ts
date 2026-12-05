@@ -3,7 +3,7 @@ import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewU
 import { type EditorState, type Range } from '@codemirror/state';
 import { type SyntaxNode, type Tree } from '@lezer/common';
 import { syntaxTree } from '@codemirror/language';
-import { Cm6_Util } from 'src/codemirror/Cm6_Util';
+import { checkSelectionAndRangeOverlap } from 'src/codemirror/Cm6_Util';
 import { type ThemedToken } from 'shiki';
 import { editorLivePreviewField } from 'obsidian';
 
@@ -22,7 +22,6 @@ interface InsertDecoration {
 	to: number;
 	lang: string;
 	content: string;
-	hideLang?: boolean;
 	hideTo?: number;
 }
 
@@ -314,20 +313,17 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 						const nodeKey = `${node.from}-${node.to}`;
 						if (selectionOnly && visitedInlineNodes.has(nodeKey)) return;
 						visitedInlineNodes.add(nodeKey);
-						const content = Cm6_Util.getContent(view.state, node.from, node.to);
+						const content = view.state.sliceDoc(node.from, node.to);
 
 						if (content.startsWith('{') && plugin.settings.inlineHighlighting) {
 							const match = SHIKI_INLINE_REGEX.exec(content); // format: `{lang} code`
 							if (match) {
-								const hasSelectionOverlap = Cm6_Util.checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
-
 								decorationUpdates.push({
 									type: DecorationUpdateType.Insert,
 									from: node.from,
 									to: node.to,
 									lang: match[1],
 									content: match[2],
-									hideLang: this.isLivePreview(view.state) && !hasSelectionOverlap,
 									hideTo: node.from + match[0].length - match[2].length,
 								});
 							} else {
@@ -351,7 +347,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					}
 
 					if (props.has('HyperMD-codeblock-begin')) {
-						const content = Cm6_Util.getContent(view.state, node.from, node.to);
+						const content = view.state.sliceDoc(node.from, node.to);
 
 						lang = /^\s*(?:`{3,}|~{3,})[^\S\r\n]*(\S+)/.exec(content)?.[1] ?? '';
 					}
@@ -361,7 +357,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							const start = state[0].from;
 							const end = state[state.length - 1].to;
 
-							const content = Cm6_Util.getContent(view.state, start, end);
+							const content = view.state.sliceDoc(start, end);
 
 							decorationUpdates.push({
 								type: DecorationUpdateType.Insert,
@@ -410,7 +406,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 				if (state.length > 0 && lang !== '') {
 					const start = state[0].from;
 					const end = state[state.length - 1].to;
-					const content = Cm6_Util.getContent(view.state, start, end);
+					const content = view.state.sliceDoc(start, end);
 
 					decorationUpdates.push({
 						type: DecorationUpdateType.Insert,
@@ -469,9 +465,9 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							node.hideTo !== undefined &&
 							plugin.settings.inlineHighlighting &&
 							this.isLivePreview(view.state) &&
-							!Cm6_Util.checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
+							!checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
 						if (hidden) built.decorations.unshift(Decoration.replace({}).range(node.from, node.hideTo));
-						this.addDecoration(node.from, node.to, built.decorations);
+						this.addDecoration(built.decorations);
 						this.renderedBlocks.set(
 							`${node.hideTo ?? node.from}-${node.to}`,
 							built.renderKey.replace(/:(hidden|shown)$/, hidden ? ':hidden' : ':shown'),
@@ -490,7 +486,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					const hidden =
 						node.hideTo !== undefined &&
 						this.isLivePreview(view.state) &&
-						!Cm6_Util.checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
+						!checkSelectionAndRangeOverlap(view.state.selection, node.from - 1, node.to + 1);
 					const result = this.buildDecorations(node.hideTo ?? node.from, node.to, node.lang, node.content, hidden, (tokens, start, end) => {
 						const base = node.hideTo ?? node.from;
 						const from = base + start,
@@ -509,7 +505,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 								);
 							}
 						this.removeDecoration(from, to);
-						this.addDecoration(from, to, decorations);
+						this.addDecoration(decorations);
 						this.notifyView();
 					});
 					if (result instanceof Promise) {
@@ -651,23 +647,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 							const highlight = await plugin.highlighter.getHighlightTokens(block.content, block.lang.toLowerCase(), abortController.signal);
 							if (!highlight || abortController.signal.aborted || generation !== cacheGeneration) continue;
 
-							const tokens = highlight.tokens.flat(1);
-							const cachedTokens: CachedToken[] = [];
-							for (const token of tokens) {
-								const tokenStyle = plugin.highlighter.getTokenStyle(token);
-								// 相对块起始的位置，应用时按 from 重建
-								const offset = token.offset;
-								const length = token.content.length;
-								if (length <= 0) continue;
-								cachedTokens.push({
-									offset,
-									length,
-									style: tokenStyle.style,
-									classes: tokenStyle.classes.join(' '),
-								});
-							}
-
-							touchCache(contentHash, { content: block.content, language: block.lang.toLowerCase(), tokens: cachedTokens });
+							touchCache(contentHash, createCachedBlock(block.content, block.lang, highlight.tokens));
 						} catch {
 							// Silently skip failed pre-renders
 						}
@@ -700,7 +680,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			/**
 			 * Adds decorations at a given node. 调用方已先 removeDecoration，故无需重复存在性检查。
 			 */
-			addDecoration(_from: number, _to: number, newDecorations: Range<Decoration>[]): void {
+			addDecoration(newDecorations: Range<Decoration>[]): void {
 				if (newDecorations.length === 0) {
 					return;
 				}
@@ -756,20 +736,7 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 					const signal = this.visibleAbortController.signal;
 					pending = plugin.highlighter.getHighlightTokens(content, language.toLowerCase(), signal, onProgress).then(highlight => {
 						if (!highlight || signal.aborted || generation !== cacheGeneration || this.destroyed) return null;
-						const cachedTokens: CachedToken[] = [];
-						for (const row of highlight.tokens) {
-							for (const token of row) {
-								if (!token.content.length) continue;
-								const tokenStyle = plugin.highlighter.getTokenStyle(token);
-								cachedTokens.push({
-									offset: token.offset,
-									length: token.content.length,
-									style: tokenStyle.style,
-									classes: tokenStyle.classes.join(' '),
-								});
-							}
-						}
-						const cachedBlock = { content, language: language.toLowerCase(), tokens: cachedTokens };
+						const cachedBlock = createCachedBlock(content, language, highlight.tokens);
 						touchCache(contentHash, cachedBlock);
 						return cachedBlock;
 					});
@@ -819,6 +786,23 @@ export function createCm6Plugin(plugin: ShikiPlugin) {
 			decorations: v => v.decorations,
 		},
 	);
+
+	function createCachedBlock(content: string, language: string, rows: ThemedToken[][]): CachedBlock {
+		const tokens: CachedToken[] = [];
+		for (const row of rows) {
+			for (const token of row) {
+				if (!token.content.length) continue;
+				const tokenStyle = plugin.highlighter.getTokenStyle(token);
+				tokens.push({
+					offset: token.offset,
+					length: token.content.length,
+					style: tokenStyle.style,
+					classes: tokenStyle.classes.join(' '),
+				});
+			}
+		}
+		return { content, language: language.toLowerCase(), tokens };
+	}
 
 	function touchCache(key: string, value: CachedBlock): void {
 		const existing = blockCache.get(key);

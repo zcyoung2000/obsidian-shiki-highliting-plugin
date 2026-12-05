@@ -118,6 +118,50 @@ describe('CodeMirror highlighting updates', () => {
 		expect(editor.dispatchCount).toBe(0);
 	});
 
+	test('a selection at either inline boundary reveals the language marker even with multiple cursors', async () => {
+		const markdown = 'before `{js} answer` after';
+		const from = markdown.indexOf('{');
+		const to = markdown.indexOf('`', from);
+		for (const position of [from - 1, to + 1]) {
+			const editor = editorFixture(markdown, [{ from, to, type: { name: 'inline-code' } }]);
+			editor.state.selection.ranges.push({ from: position, to: position });
+			await editor.instance.updateWidgets(editor.view);
+			const decorations = readDecorations(editor.instance, markdown.length);
+			expect(decorations.some(decoration => decoration.type === 'PointDecoration')).toBe(false);
+			expect(decorations.some(decoration => decoration.type === 'MarkDecoration')).toBe(true);
+		}
+	});
+
+	test('source mode keeps the inline language marker visible without a selection', async () => {
+		const markdown = 'before `{js} answer` after';
+		const from = markdown.indexOf('{');
+		const to = markdown.indexOf('`', from);
+		const editor = editorFixture(markdown, [{ from, to, type: { name: 'inline-code' } }]);
+		editor.state.field = () => false;
+		await editor.instance.updateWidgets(editor.view);
+		const decorations = readDecorations(editor.instance, markdown.length);
+		expect(decorations.some(decoration => decoration.type === 'PointDecoration')).toBe(false);
+		expect(decorations.some(decoration => decoration.type === 'MarkDecoration')).toBe(true);
+	});
+
+	test('inline visibility uses the latest selection when highlighting finishes', async () => {
+		let finish!: () => void;
+		const gate = new Promise<void>(resolve => {
+			finish = resolve;
+		});
+		const markdown = 'before `{js} answer` after';
+		const from = markdown.indexOf('{');
+		const to = markdown.indexOf('`', from);
+		const editor = editorFixture(markdown, [{ from, to, type: { name: 'inline-code' } }], gate);
+		const rendering = editor.instance.updateWidgets(editor.view);
+		editor.state.selection = { ranges: [{ from: from + 5, to: from + 5 }] };
+		finish();
+		await rendering;
+		const decorations = readDecorations(editor.instance, markdown.length);
+		expect(decorations.some(decoration => decoration.type === 'PointDecoration')).toBe(false);
+		expect(decorations.some(decoration => decoration.type === 'MarkDecoration')).toBe(true);
+	});
+
 	test('pairs only valid closing fences and excludes following prose from warmed blocks', () => {
 		const markdown = '````js\nconst a = 1;\n```\nconst b = 2;\n````\nfollowing prose\n~~~ts\nconst c = 3;\n~~~\nmore prose';
 		const editor = editorFixture(markdown, []);
@@ -170,6 +214,50 @@ describe('CodeMirror highlighting updates', () => {
 		editor.plugin.highlighter.getHighlightTokens = async () => undefined;
 		await editor.plugin.updateCm6Plugin({ forceFull: true });
 		expect(editor.instance.decorations.size).toBe(previousSize);
+	});
+
+	test('foreground and idle caches preserve identical token offsets, colors and font classes', async () => {
+		const markdown = 'before\n```JS\nconst answer = 42;\n```';
+		const from = markdown.indexOf('const');
+		const to = markdown.lastIndexOf('\n');
+		const nodes = [
+			{ from: 7, to: from - 1, type: { name: 'HyperMD-codeblock-begin' } },
+			{ from, to, type: { name: 'HyperMD-codeblock' } },
+			{ from: to + 1, to: markdown.length, type: { name: 'HyperMD-codeblock-end' } },
+		];
+		const results: Array<Array<{ from: number; to: number; style: string; class: string }>> = [];
+		for (const preRender of [false, true]) {
+			const editor = editorFixture(markdown, nodes);
+			editor.plugin.highlighter.getHighlightTokens = async () => ({
+				tokens: [
+					[
+						{ offset: 0, content: 'const', color: '#ff0000', classes: ['shiki-bold'] },
+						{ offset: 5, content: '', color: '#000000', classes: [] },
+						{ offset: 5, content: ' answer = 42;', color: '#0000ff', classes: ['shiki-italic', 'shiki-ul'] },
+					],
+				],
+			});
+			editor.plugin.highlighter.getTokenStyle = (token: { color: string; classes: string[] }) => ({
+				style: `color: ${token.color}`,
+				classes: token.classes,
+			});
+			if (preRender) {
+				editor.view.viewport = { from: 0, to: 1 };
+				await editor.instance.preRenderOffscreenBlocks(editor.view);
+			}
+			editor.view.viewport = { from, to };
+			await editor.instance.updateWidgets(editor.view);
+			const decorations: (typeof results)[number] = [];
+			editor.instance.decorations.between(0, markdown.length, (start: number, end: number, decoration: any) => {
+				decorations.push({ from: start, to: end, ...decoration.spec.attributes });
+			});
+			results.push(decorations);
+		}
+		expect(results[0]).toEqual([
+			{ from, to: from + 5, style: 'color: #ff0000', class: 'shiki-token shiki-bold' },
+			{ from: from + 5, to, style: 'color: #0000ff', class: 'shiki-token shiki-italic shiki-ul' },
+		]);
+		expect(results[1]).toEqual(results[0]);
 	});
 	test('repeated scroll updates reuse an in-flight visible highlight', async () => {
 		let finish!: () => void;
@@ -265,7 +353,7 @@ describe('CodeMirror highlighting updates', () => {
 		const gate = new Promise<void>(resolve => {
 			finish = resolve;
 		});
-		editor.plugin.highlighter.getHighlightTokens = async (content: string, _lang: string, _signal: AbortSignal, progress: any) => {
+		editor.plugin.highlighter.getHighlightTokens = async (_content: string, _lang: string, _signal: AbortSignal, progress: any) => {
 			const tokens = [[{ offset: 0, content: 'const first = 1;', color: '#00ff00', fontStyle: 0 }]];
 			progress?.(tokens, 0, 16);
 			await gate;

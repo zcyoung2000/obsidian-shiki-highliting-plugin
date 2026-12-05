@@ -23,7 +23,7 @@ An inline example: `{jsx} <button>Save</button>`.
 
 ## Installation
 
-Run `./quick-install.sh` to build and install into the configured HenryNote vault, or pass a different configuration directory: `./quick-install.sh /path/to/vault/.obsidian`. The interactive `./install-to-obsidian.sh` supports the same destination argument.
+Run `./quick-install.sh` to build and install into the configured HenryNote vault, or pass a different configuration directory: `./quick-install.sh /path/to/vault/.obsidian`. The interactive `./install-to-obsidian.sh` supports the same destination argument, confirms the installation, installs locked dependencies, and delegates to the quick installer.
 
 The installers read the ID from `manifest.json`, refuse the upstream ID, back up an existing local installation outside the `plugins` directory, and preserve its settings and custom files. On the first installation, they copy `data.json` from the upstream installation when available. They verify the installed build files byte for byte.
 

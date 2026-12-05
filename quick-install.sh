@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # 快速安装脚本 - 开发版
-# 构建并直接安装到 Obsidian，跳过确认 / 依赖安装等步骤（install-to-obsidian.sh 的精简版）。
+# 构建并直接安装到 Obsidian，跳过确认 / 依赖安装；交互安装入口也复用本脚本。
 #
 # 用法:
 #   ./quick-install.sh                              # 使用默认配置目录
